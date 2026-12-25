@@ -378,3 +378,26 @@ test "blood and foam leave tracks on the bowling lane" {
     assert w.bowl.track_at >= 5
     assert w.bowl.tracks[0].r > 0.1 && w.bowl.tracks[0].kind == 0.0
 }
+
+test "knocked pins settle flat instead of balancing upside down" {
+    let w = seated(11)
+    for i in 0..HAIRS { w.hairs[i].len = 0.0 }
+    w.bowl_enter()
+    w.bowl.phase = BOWL_SETTLE
+    // 거꾸로 선 핀과 비스듬히 거꾸로 기울어진 핀이 바닥에 눕는지 검증
+    w.bowl.pins[0].hit = 1
+    w.bowl.pins[0].p = v3(0.0, 2.2, -18.0)
+    w.bowl.pins[0].q = Quat { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }
+    w.bowl.pins[0].v = v3(0.0, 0.0, 0.0)
+    w.bowl.pins[0].w = v3(0.0, 0.0, 0.0)
+    w.bowl.pins[1].hit = 1
+    w.bowl.pins[1].p = v3(0.5, 1.8, -18.5)
+    w.bowl.pins[1].q = Quat { x: 0.85, y: 0.0, z: 0.25, w: 0.46 }.norm()
+    w.bowl.pins[1].v = v3(0.0, 0.0, 0.0)
+    w.bowl.pins[1].w = v3(0.0, 0.0, 0.0)
+    for _k in 0..240u64 { w.advance(0.0166, EYE, v3(0.0, 0.0, -1.0), false) }
+    let up0 = w.bowl.pins[0].q.rot(v3(0.0, 1.0, 0.0))
+    let up1 = w.bowl.pins[1].q.rot(v3(0.0, 1.0, 0.0))
+    assert std.f32.abs(up0.y) < 0.15 && w.bowl.pins[0].down == 1
+    assert std.f32.abs(up1.y) < 0.15 && w.bowl.pins[1].down == 1
+}

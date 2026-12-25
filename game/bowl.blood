@@ -629,9 +629,12 @@ priv fn Shop.step_pins(mut w: Shop, dt: f32) -> u32 {
                 p.p.z = BACK_Z
                 p.v.z = std.f32.abs(p.v.z) * 0.30
             }
-            if up.y < 0.94 && up.y > 0.15 {
+            let ay = std.f32.abs(up.y)
+            if up.y < 0.94 && ay > 0.02 {
                 let fall_ax = v3(0.0, 1.0, 0.0).cross(up).unit_or(v3(1.0, 0.0, 0.0))
-                p.w = p.w.mad(fall_ax, 14.0 * dt)
+                let dir: f32 = if up.y >= 0.0 { 1.0 } else { -1.0 }
+                let mag = 16.0 * std.f32.min(ay * 2.8, 1.0)
+                p.w = p.w.mad(fall_ax, dir * mag * dt)
             }
             if p.v.len() > 0.35 || p.w.len() > 0.55 { moving += 1 }
             w.bowl.pins[i] = p

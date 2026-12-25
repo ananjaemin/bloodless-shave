@@ -1,0 +1,189 @@
+/// 면도 거품: 솔로 바르고, 날이 걷어 낸다. 거품이 있는 곳에서는 날이 미끄러져 덜 베인다.
+namespace shave
+
+pub const TOOL_RAZOR: u32 = 0
+pub const TOOL_BRUSH: u32 = 1
+pub const TOOL_TOWEL: u32 = 2
+/// 솔이 닿는 둥근 자리의 반지름.
+pub const BRUSH: f32 = 0.185
+/// 젖은 수건이 닿는 자리의 반지름.
+pub const TOWEL: f32 = 0.20
+/// 날에 뭉치는 거품 덩이 수.
+pub const LUMPS: u64 = 7
+/// 거품을 걷어 낸 자리에 남는 미끄러운 막. 눈에는 물기로만 보이고, 두 번 지나가면 마른다.
+pub const FILM: u8 = 34
+
+/// 거품이 앉을 수 있는 정도(0..1). 눈, 입술, 귀, 정수리는 비운다.
+pub fn foam_room(p: V3) -> f32 {
+    let q = v3(std.f32.abs(p.x), p.y, p.z)
+    let eye = smooth(0.17, 0.23, q.sub(eye_at().add(v3(0.0, 0.0, 0.13))).len())
+    let ear = if p.y > -0.44 { 1.0f32 - smooth(0.675, 0.705, q.x) } else { 1.0f32 }
+    let top = 1.0f32 - smooth(0.34, 0.42, p.y)
+    let low = smooth(-1.19, -1.12, p.y)
+    let back = smooth(-0.10, -0.02, p.z)
+    eye * ear * top * low * back * (1.0f32 - lips_at(p))
+}
+
+@inline
+pub fn cell_of(p: V3) -> u64 {
+    let (x, y) = map_of(p)
+    std.f32.clamp(y, 0.0, (MAP_H - 1).to_f32()).to_u64() * MAP_W + std.f32.clamp(x, 0.0, (MAP_W - 1).to_f32()).to_u64()
+}
+
+/// 그 자리의 거품 두께(0..1).
+pub fn Shop.foam_at(w: Shop, p: V3) -> f32 { w.foam[cell_of(p)].to_f32() / 255.0 }
+
+/// 거품이나 막이 날을 미끄럽게 하는 정도(0..1).
+pub fn slip(foam: u8) -> f32 { clamp01(foam.to_f32() / FILM.to_f32()) }
+
+/// 면도기, 솔, 수건을 바꿔 든다.
+pub fn Shop.take(mut w: Shop, tool: u32) {
+    w.lift_off()
+    w.held = 0
+    w.tool = if tool <= TOOL_TOWEL { tool } else { TOOL_RAZOR }
+    w.strain = 0.0
+    w.froth = 0.0
+    w.brushing = 0
+}
+
+pub fn Shop.rinse(mut w: Shop) {
+    for i in 0..MAP_W * MAP_H { w.foam[i] = 0 }
+    w.soil(0, MAP_H)
+}
+
+/// 솔이나 수건을 든 동안의 움직임. 커서를 바로 따라가고, 누르고 있으면 거품을 올리거나 닦는다.
+pub fn Shop.rub(mut w: Shop, dt: f32) -> V3 {
+    let still = v3(0.0, 0.0, 0.0)
+    let on = w.held == 1 && w.gap < 0.06 && w.done == 0 && w.regrow <= 0.0
+    w.brushing = if on { 1 } else { 0 }
+    let was = w.at
+    w.at = settle(w.at.lerp(w.goal, std.f32.min(dt * 24.0, 1.0)))
+    w.n = normal_at(w.at)
+    let rest = w.unturn(v3(0.42, -0.88, 0.22)).flat(w.n).unit_or(w.head)
+    w.head = w.head.lerp(rest, std.f32.min(dt * 10.0, 1.0)).flat(w.n).unit_or(rest)
+    w.handle = w.head
+    let step = w.at.sub(was)
+    let pace: f32 = if dt > 0.0 { std.f32.min(step.len() / dt, 6.0) } else { 0.0 }
+    w.speed += (pace - w.speed) * std.f32.min(dt * 20.0, 1.0)
+    w.sense += ((if on { w.speed } else { 0.0f32 }) - w.sense) * std.f32.min(dt * 24.0, 1.0)
+    let bed: f32 = if w.shaggy(w.at) { 0.15 } else { 0.03 }
+    if w.tool == TOOL_TOWEL { bed = bed * 1.05 }
+    let high = bed + if on { 0.0f32 } else { 0.10f32 }
+    w.lift += (high - w.lift) * std.f32.min(dt * 18.0, 1.0)
+    w.tug = w.tug.mul(std.f32.exp(-dt * 16.0))
+    w.strain = std.f32.max(w.strain - dt * 4.0, 0.0)
+    w.cuts *= std.f32.exp(-dt * 12.0)
+    let _ = w.sway(step.unit_or(w.head), dt)
+    let work = dt * (std.f32.min(w.speed, 1.6) * 4.6 + 2.0)
+    if on && w.tool == TOOL_BRUSH { w.dab(w.at, work) }
+    if on && w.tool == TOOL_TOWEL { w.swab(w.at, work * 1.4) }
+    still
+}
+
+/// `p` 둘레에 거품을 `gain`(0..1)만큼 더 올린다.
+pub fn Shop.dab(mut w: Shop, p: V3, gain: f32) {
+    let (x0, x1, y0, y1) = patch(p, BRUSH)
+    w.dabs = w.dabs % 60000 + 1
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let k = j * MAP_W + i
+            let q = w.texel(i, j)
+            let d = q.sub(p).len() / BRUSH
+            if d >= 1.0 { continue }
+            let room = foam_room(q) * 255.0
+            let had = w.foam[k].to_f32()
+            if had >= room { continue }
+            // 한 번에 1도 안 되는 양은 확률로 반올림한다.
+            let luck = hash3(i.to_i32(), j.to_i32(), w.dabs.to_i32())
+            let more = std.f32.floor((1.0f32 - d * d) * gain * 255.0 + luck)
+            w.foam[k] = std.f32.min(had + more, room).to_u8()
+        }
+    }
+    w.soil(y0, y1)
+}
+
+/// `p` 둘레의 거품과 핏자국을 젖은 수건으로 닦는다. 붉은 기도 조금 가라앉는다.
+pub fn Shop.swab(mut w: Shop, p: V3, gain: f32) {
+    let (x0, x1, y0, y1) = patch(p, TOWEL)
+    w.dabs = w.dabs % 60000 + 1
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let k = j * MAP_W + i
+            let had = w.foam[k]
+            let blood = w.skin[k * 4 + 1]
+            let red = w.skin[k * 4 + 2]
+            if had == 0 && blood == 0 && red == 0 { continue }
+            let d = w.texel(i, j).sub(p).len() / TOWEL
+            if d >= 1.0 { continue }
+            let luck = hash3(i.to_i32(), j.to_i32(), w.dabs.to_i32())
+            let off = std.f32.floor((1.0f32 - d * d) * gain * 255.0 + luck)
+            w.foam[k] = std.f32.max(had.to_f32() - off, 0.0).to_u8()
+            w.skin[k * 4 + 1] = std.f32.max(blood.to_f32() - off, 0.0).to_u8()
+            w.skin[k * 4 + 2] = std.f32.max(red.to_f32() - off * 0.15, 0.0).to_u8()
+        }
+    }
+    w.soil(y0, y1)
+}
+
+/// 얼굴에 남은 거품의 비율. 일곱 칸마다 하나씩만 본다.
+pub fn Shop.leftover(w: Shop) -> f32 {
+    let n: f32 = 0.0
+    let k: u64 = 0
+    while k < MAP_W * MAP_H {
+        if w.foam[k] > 60 { n += 1.0 }
+        k += 7
+    }
+    n * 7.0 / (MAP_W * MAP_H).to_f32()
+}
+
+/// 껍질 격자의 크기와, 지도 절반 크기의 칸에서 시작하는 자리.
+pub const SHELL_W: u64 = 320
+pub const SHELL_H: u64 = 200
+const SHELL_X: u64 = 48
+
+/// 거품 껍질의 뼈대. 수염이 나는 범위에서 두 칸마다 (피부 위 점, 수염 겉면까지의 두께)를 적는다.
+pub fn Shop.shell(w: Shop, mut out: [f32]) -> u64 {
+    let hw = MAP_W / 2
+    if out.len() < SHELL_W * SHELL_H * 4 { return 0 }
+    for j in 0..SHELL_H {
+        for u in 0..SHELL_W {
+            let i = u + SHELL_X
+            let d = w.ray(i * 2, j * 2)
+            let p = map_center().mad(d, w.far[j * hw + i])
+            let at = (j * SHELL_W + u) * 4
+            out[at] = p.x
+            out[at + 1] = p.y
+            out[at + 2] = p.z
+            // 입 둘레는 얇게 해서 입술이 묻히지 않게 한다.
+            let lx = std.f32.abs(p.x) / 0.245
+            let ly = (p.y + 0.598) / 0.088
+            let rim = if p.z > 0.5 { smooth(1.0, 2.5, std.f32.sqrt(lx * lx + ly * ly)) } else { 1.0f32 }
+            // 귀처럼 거리가 확 뛰는 칸에는 거품을 그리지 않는다(-1).
+            let r = w.far[j * hw + i]
+            let side = std.f32.max(std.f32.abs(r - w.far[j * hw + std.num.min(i + 1, hw - 1)]), std.f32.abs(r - w.far[j * hw + std.num.max(i, 1) - 1]))
+            if p.y > -0.48 && std.f32.abs(p.x) > 0.60 && side > 0.035 {
+                out[at + 3] = -1.0
+                continue
+            }
+            out[at + 3] = pile(p, d) * smooth(0.10, 0.75, beard_at(p)) * mix(0.10, 1.0, rim)
+        }
+    }
+    SHELL_W * SHELL_H
+}
+
+/// 날 앞에 밀려 뭉친 거품 덩이.
+pub fn Shop.lumps(w: Shop, mut out: [Blob], n0: u64) -> u64 {
+    let n = n0
+    if w.froth < 0.02 || out.len() < n + LUMPS { return n }
+    let axis = w.n.cross(w.handle)
+    for i in 0..LUMPS {
+        let k = i.to_f32()
+        let r = hash3(i.to_i32(), 3, 5)
+        let u = (k / (LUMPS - 1).to_f32() - 0.5) * 0.27
+        let size = (0.018f32 + r * 0.014) + w.froth * (0.040f32 - std.f32.abs(u) * 0.12)
+        let p = w.blade_at().mad(axis, u).mad(w.n, 0.030 + w.froth * 0.028).mad(w.handle, w.front * (0.080 + w.froth * 0.018))
+        out[n] = Blob { p: w.to_world(p), size, n: w.turn(w.n), kind: 2.0, a: 1.0, b: r, c: 0.0, d: 0.0 }
+        n += 1
+    }
+    n
+}

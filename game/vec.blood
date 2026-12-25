@@ -1,0 +1,91 @@
+/// 3차원 벡터와 자잘한 보간 함수.
+namespace shave
+
+@derive(Copy, Default)
+@repr(C)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+@inline
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+
+@inline
+pub fn V3.add(a: V3, b: V3) -> V3 { V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+@inline
+pub fn V3.sub(a: V3, b: V3) -> V3 { V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+@inline
+pub fn V3.mul(a: V3, s: f32) -> V3 { V3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+
+/// a + b * s
+@inline
+pub fn V3.mad(a: V3, b: V3, s: f32) -> V3 { V3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s } }
+
+@inline
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+@inline
+pub fn V3.cross(a: V3, b: V3) -> V3 {
+    V3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x }
+}
+
+@inline
+pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+
+/// 길이가 0에 가까우면 `other`를 돌려준다.
+pub fn V3.unit_or(a: V3, other: V3) -> V3 {
+    let l = a.len()
+    if l > 0.00001 { a.mul(1.0f32 / l) } else { other }
+}
+
+/// 법선 `n`에 수직인 성분만 남긴다.
+@inline
+pub fn V3.flat(a: V3, n: V3) -> V3 { a.mad(n, -a.dot(n)) }
+
+@inline
+pub fn V3.lerp(a: V3, b: V3, t: f32) -> V3 { a.mad(b.sub(a), t) }
+
+@inline
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline
+pub fn clamp01(x: f32) -> f32 { std.f32.min(std.f32.max(x, 0.0), 1.0) }
+
+pub fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = clamp01((x - lo) / (hi - lo))
+    t * t * (3.0f32 - t * 2.0)
+}
+
+/// 부드러운 합집합. `k`는 이어지는 폭이다.
+@inline
+pub fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = std.f32.max(k - std.f32.abs(a - b), 0.0) / k
+    std.f32.min(a, b) - h * h * k * 0.25
+}
+
+@inline
+pub fn smax(a: f32, b: f32, k: f32) -> f32 { -smin(-a, -b, k) }
+
+/// 정수 격자점의 의사난수 [0, 1).
+@overflow(wrap)
+pub fn hash3(x: i32, y: i32, z: i32) -> f32 {
+    let h = x.to_u32() * 374761393 + y.to_u32() * 668265263 + z.to_u32() * 2147483647
+    h = (h ^ (h >> 13)) * 1274126177
+    ((h ^ (h >> 16)) >> 8).to_f32() / 16777216.0
+}
+
+/// 부드러운 값 잡음 [0, 1].
+pub fn noise3(p: V3) -> f32 {
+    let fx = std.f32.floor(p.x)
+    let fy = std.f32.floor(p.y)
+    let fz = std.f32.floor(p.z)
+    let ux = smooth(0.0, 1.0, p.x - fx)
+    let uy = smooth(0.0, 1.0, p.y - fy)
+    let uz = smooth(0.0, 1.0, p.z - fz)
+    let x = fx.to_i32()
+    let y = fy.to_i32()
+    let z = fz.to_i32()
+    let a = mix(mix(hash3(x, y, z), hash3(x + 1, y, z), ux), mix(hash3(x, y + 1, z), hash3(x + 1, y + 1, z), ux), uy)
+    let b = mix(mix(hash3(x, y, z + 1), hash3(x + 1, y, z + 1), ux), mix(hash3(x, y + 1, z + 1), hash3(x + 1, y + 1, z + 1), ux), uy)
+    mix(a, b, uz)
+}

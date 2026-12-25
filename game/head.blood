@@ -1,0 +1,169 @@
+/// 손님 얼굴. 거리 함수 하나로 모양, 충돌, 법선, 수염이 나는 자리를 모두 정한다.
+/// 얼굴은 +z를 보고, y가 위, x가 화면 오른쪽이다. 머리 반지름이 약 0.8이다.
+namespace shave
+
+@inline
+pub fn ellipsoid(p: V3, c: V3, r: V3) -> f32 {
+    let x = (p.x - c.x) / r.x
+    let y = (p.y - c.y) / r.y
+    let z = (p.z - c.z) / r.z
+    let k0 = std.f32.sqrt(x * x + y * y + z * z)
+    let gx = x / r.x
+    let gy = y / r.y
+    let gz = z / r.z
+    let k1 = std.f32.max(std.f32.sqrt(gx * gx + gy * gy + gz * gz), 0.0001)
+    k0 * (k0 - 1.0) / k1
+}
+
+@inline
+priv fn ball(p: V3, c: V3, r: f32) -> f32 { p.sub(c).len() - r }
+
+/// 양 끝 굵기가 다른 막대.
+pub fn rod(p: V3, a: V3, b: V3, ra: f32, rb: f32) -> f32 {
+    let pa = p.sub(a)
+    let ba = b.sub(a)
+    let h = clamp01(pa.dot(ba) / ba.dot(ba))
+    pa.mad(ba, -h).len() - mix(ra, rb, h)
+}
+
+/// 눈알의 가운데(오른쪽 눈). `web/render.js`의 EYE와 같다.
+pub fn eye_at() -> V3 { v3(0.308, 0.115, 0.535) }
+
+/// 좌우가 같아서 x는 절댓값만 쓴다.
+/// 비율은 정면 사진을 재서 맞췄다. 정수리에서 눈, 눈에서 턱이 거의 같고, 볼은 옆으로 거의 곧게 떨어진다.
+pub fn head_sdf(at: V3) -> f32 {
+    let p = v3(std.f32.abs(at.x), at.y, at.z)
+    let d = ellipsoid(p, v3(0.0, 0.315, -0.12), v3(0.735, 0.77, 0.88))
+    d = smin(d, ellipsoid(p, v3(0.0, -0.20, 0.06), v3(0.665, 0.72, 0.69)), 0.14)
+    d = smin(d, ellipsoid(p, v3(0.0, -0.63, 0.14), v3(0.56, 0.33, 0.56)), 0.14)
+    d = smin(d, ellipsoid(p, v3(0.0, -0.80, 0.52), v3(0.28, 0.155, 0.20)), 0.16)
+    d = smin(d, rod(p, v3(0.0, -0.75, -0.24), v3(0.0, -2.2, -0.36), 0.51, 0.56), 0.10)
+    // 광대와 낮게 깔린 눈썹뼈
+    d = smin(d, ball(p, v3(0.40, -0.09, 0.49), 0.19), 0.18)
+    d = smin(d, rod(p, v3(0.0, 0.275, 0.70), v3(0.45, 0.265, 0.53), 0.075, 0.065), 0.13)
+    // 깊은 눈구멍 안에 눈꺼풀이 얹힌다.
+    d = smax(d, -ball(p, v3(0.310, 0.10, 0.830), 0.180), 0.09)
+    d = smin(d, ball(p, eye_at(), 0.153), 0.050)
+    // 입 둘레와 입술
+    d = smin(d, ellipsoid(p, v3(0.0, -0.58, 0.58), v3(0.27, 0.20, 0.20)), 0.14)
+    let lips = std.f32.min(
+        ellipsoid(p, v3(0.050, -0.562, 0.752), v3(0.165, 0.032, 0.056)),
+        ellipsoid(p, v3(0.0, -0.628, 0.745), v3(0.165, 0.046, 0.068))
+    )
+    d = smin(d, lips, 0.028)
+    // 곧은 콧대, 살짝 내려온 코끝, 콧방울과 콧구멍
+    let nose = rod(p, v3(0.0, 0.20, 0.715), v3(0.0, -0.17, 0.925), 0.062, 0.074)
+    nose = smin(nose, ball(p, v3(0.0, -0.222, 0.925), 0.084), 0.05)
+    nose = smin(nose, ellipsoid(p, v3(0.100, -0.262, 0.815), v3(0.070, 0.056, 0.105)), 0.080)
+    nose = smin(nose, ellipsoid(p, v3(0.0, -0.280, 0.850), v3(0.040, 0.052, 0.110)), 0.030)
+    d = smin(d, nose, 0.065)
+    d = smax(d, -ellipsoid(p, v3(0.066, -0.318, 0.868), v3(0.031, 0.034, 0.058)), 0.014)
+    // 귀: 눈높이에서 시작해 귓불이 수염 옆까지 내려온다.
+    let ear = ellipsoid(p, v3(0.765, -0.09, -0.10), v3(0.080, 0.245, 0.165))
+    ear = smin(ear, ellipsoid(p, v3(0.735, -0.32, -0.05), v3(0.052, 0.095, 0.080)), 0.06)
+    ear = smax(ear, -ellipsoid(p, v3(0.868, -0.07, -0.05), v3(0.078, 0.168, 0.100)), 0.022)
+    smin(d, ear, 0.045)
+}
+
+pub fn normal_at(p: V3) -> V3 {
+    let e: f32 = 0.004
+    let a = head_sdf(v3(p.x + e, p.y - e, p.z - e))
+    let b = head_sdf(v3(p.x - e, p.y - e, p.z + e))
+    let c = head_sdf(v3(p.x - e, p.y + e, p.z - e))
+    let d = head_sdf(v3(p.x + e, p.y + e, p.z + e))
+    v3(a - b - c + d, -a - b + c + d, -a + b - c + d).unit_or(v3(0.0, 0.0, 1.0))
+}
+
+/// 가까운 점을 표면으로 끌어온다.
+pub fn settle(p: V3) -> V3 {
+    let q = p
+    for _i in 0..7 {
+        let d = head_sdf(q)
+        if std.f32.abs(d) < 0.0004 { break }
+        q = q.mad(normal_at(q), -d)
+    }
+    q
+}
+
+/// 0이면 평평한 볼, 1이면 턱끝이나 입술처럼 급하게 꺾인 곳이다.
+pub fn edge_at(p: V3) -> f32 {
+    let h: f32 = 0.07
+    let sum = head_sdf(v3(p.x + h, p.y, p.z)) + head_sdf(v3(p.x - h, p.y, p.z))
+        + head_sdf(v3(p.x, p.y + h, p.z)) + head_sdf(v3(p.x, p.y - h, p.z))
+        + head_sdf(v3(p.x, p.y, p.z + h)) + head_sdf(v3(p.x, p.y, p.z - h))
+    let lap = (sum - head_sdf(p) * 6.0) / (h * h)
+    clamp01((lap - 3.7) / 5.0)
+}
+
+/// 살이 얇은 정도(0..1). 이마와 머리는 뼈 위에 바로 살가죽이라 잘 베인다.
+pub fn thin_at(p: V3) -> f32 { smooth(0.36, 0.50, p.y) }
+
+/// 화면에서 얼굴로 쏜 빛이 닿는 곳. 빗나가면 가장 가까이 스친 곳의 표면이다.
+pub fn aim(from: V3, dir: V3) -> (V3, f32) {
+    let t: f32 = 1.0
+    let best: f32 = 1000.0
+    let near = from
+    for _i in 0..90 {
+        let p = from.mad(dir, t)
+        let d = head_sdf(p)
+        if d < best {
+            best = d
+            near = p
+        }
+        if d < 0.001 || t > 14.0 { break }
+        t += std.f32.max(d * 0.92, 0.002)
+    }
+    (settle(near), std.f32.max(best, 0.0))
+}
+
+pub fn lips_at(p: V3) -> f32 {
+    let x = std.f32.abs(p.x) / 0.245
+    let y = (p.y + 0.598) / 0.088
+    let r = std.f32.sqrt(x * x + y * y)
+    if p.z < 0.6 { 0.0 } else { 1.0f32 - smooth(0.80, 1.05, r) }
+}
+
+/// 수염이 빽빽한 정도(0..1).
+pub fn beard_at(p: V3) -> f32 {
+    let ax = std.f32.abs(p.x)
+    let az = std.f32.atan2(ax, p.z - 0.02)
+    // 볼 쪽 경계선: 코 바로 밑에서 콧수염을 따라 내려갔다가 구레나룻으로 올라가며 옅어진다.
+    let top = mix(-0.345, -0.445, smooth(0.12, 0.50, az))
+    top = mix(top, -0.490, smooth(0.50, 0.80, az))
+    top = mix(top, -0.330, smooth(0.85, 1.20, az))
+    top = mix(top, -0.040, smooth(1.18, 1.42, az))
+    let fade = mix(0.035, 0.130, smooth(0.45, 1.05, az))
+    let upper = 1.0f32 - smooth(top - fade, top + 0.02, p.y)
+    let back = 1.0f32 - smooth(1.56, 1.68, az)
+    if p.y < -0.50 { back = 1.0f32 - smooth(1.70, 1.90, az) }
+    let lower = smooth(-1.10, -1.03, p.y)
+    // 귀에는 나지 않는다.
+    if p.y > -0.44 { back = back * (1.0f32 - smooth(0.700, 0.720, ax)) }
+    let mouth = 1.0f32 - lips_at(p)
+    clamp01(upper * back * lower) * mouth
+}
+
+/// 눈썹은 굵고 눈 가까이 있다. 안쪽은 낮고, 가운데가 솟았다가 꼬리가 길게 내려온다.
+pub fn brow_at(p: V3) -> f32 {
+    let ax = std.f32.abs(p.x)
+    if p.z < 0.2 || ax < 0.105 || ax > 0.555 || p.y < 0.16 { return 0.0 }
+    let arch = 0.268f32 + smooth(0.08, 0.30, ax) * 0.036 - smooth(0.30, 0.56, ax) * 0.078
+    let half = mix(0.032, 0.055, smooth(0.10, 0.25, ax))
+    half = mix(half, 0.022, smooth(0.30, 0.56, ax))
+    (1.0f32 - smooth(half * 0.70, half * 1.15, std.f32.abs(p.y - arch))) * smooth(0.09, 0.20, ax)
+}
+
+/// 콧수염 자리.
+pub fn lip_zone(p: V3) -> bool { p.y > -0.565 && std.f32.abs(p.x) < 0.33 && p.z > 0.50 }
+
+/// 수염이 자라는 방향(표면에 붙은 단위 벡터). 볼은 아래로, 콧수염은 바깥으로, 목은 턱 쪽으로 난다.
+pub fn grain_at(p: V3, n: V3) -> V3 {
+    let s: f32 = if p.x < 0.0 { -1.0 } else { 1.0 }
+    let g = v3(0.0, -1.0, 0.10)
+    if lip_zone(p) {
+        g = v3(s * smooth(0.0, 0.10, std.f32.abs(p.x)) * 1.1, -0.75, 0.0)
+    }
+    let throat = smooth(-0.90, -0.99, p.y) * smooth(0.45, 0.05, p.z)
+    g = g.lerp(v3(0.0, 0.55, 0.9), throat)
+    g.flat(n).unit_or(v3(0.0, -1.0, 0.0).flat(n).unit_or(v3(0.0, 0.0, 1.0)))
+}

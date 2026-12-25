@@ -1,0 +1,166 @@
+/// 이발소 한 판의 상태. JS가 0으로 채운 메모리 한 덩어리를 잡아 `Shop` 포인터로 넘긴다.
+namespace shave
+
+pub const HAIRS: u64 = 15000
+pub const PIECES: u64 = 5000
+pub const NICKS: u64 = 24
+pub const DROPS: u64 = 64
+pub const STAINS: u64 = 24
+pub const EVENTS: u64 = 32
+/// 피부 지도(경위도 펼침 그림). 크기와 범위는 `web/shaders.js`의 MAP, SPAN과 같다.
+/// r 남은 수염, g 피, b 붉은 기, a 마지막으로 지나간 획 번호.
+pub const MAP_W: u64 = 832
+pub const MAP_H: u64 = 544
+pub const LON: f32 = 2.6
+pub const LAT_LO: f32 = -1.5
+pub const LAT_HI: f32 = 1.492
+/// 수염과 거품이 놓일 수 있는 범위. 그 위와 뒤는 맨머리다.
+pub const FACE_LON: f32 = 2.0
+pub const FACE_LAT: f32 = 0.7
+
+pub const ZONES: u64 = 8
+pub const MUSTACHE: u32 = 0
+pub const CHIN: u32 = 1
+pub const LEFT: u32 = 2
+pub const RIGHT: u32 = 3
+pub const NECK: u32 = 4
+pub const BROW_L: u32 = 5
+pub const BROW_R: u32 = 6
+pub const BARE: u32 = 7
+/// 아래 넷은 베인 자리의 이름으로만 쓴다.
+pub const SCALP: u32 = 8
+pub const FOREHEAD: u32 = 9
+pub const NOSE: u32 = 10
+pub const EAR: u32 = 11
+
+/// 짧게 남은 수염의 길이. 이보다 길면 아직 안 깎은 털이다.
+pub const STUB: f32 = 0.028
+
+pub const EV_TOUCH: f32 = 1.0
+pub const EV_LIFT: f32 = 2.0
+pub const EV_NICK: f32 = 3.0
+pub const EV_TISSUE: f32 = 4.0
+pub const EV_DRIP: f32 = 5.0
+pub const EV_HEALED: f32 = 6.0
+pub const EV_TORN: f32 = 7.0
+pub const EV_SMOOTH: f32 = 8.0
+pub const EV_BROW: f32 = 9.0
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Hair {
+    root: V3, n: V3, rest: V3, bend: V3, vel: V3,
+    len: f32, full: f32, seed: f32,
+    zone: u32, tried: u32,
+    /// 뿌리가 놓인 지도 칸.
+    cell: u32,
+}
+
+/// 잘린 털. `mode` 0 없음, 1 날에 걸림, 2 떨어지는 중, 3 가운 위.
+@derive(Copy, Default)
+@repr(C)
+pub struct Piece { p: V3, v: V3, dir: V3, len: f32, seed: f32, spin: f32, mode: u32 }
+
+/// 베인 자리. `flow`는 앞으로 흘릴 피, `paper`는 휴지가 붙은 뒤 지난 시간(0이면 없음).
+@derive(Copy, Default)
+@repr(C)
+pub struct Nick { p: V3, n: V3, flow: f32, bead: f32, age: f32, paper: f32, soak: f32, turn: f32, zone: u32, live: u32 }
+
+/// 흐르는 핏방울. `mode` 0 없음, 1 피부 위, 2 공중.
+@derive(Copy, Default)
+@repr(C)
+pub struct Drop { p: V3, v: V3, n: V3, size: f32, seed: f32, wet: f32, mode: u32 }
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Event { kind: f32, a: f32, b: f32, x: f32, y: f32, z: f32 }
+
+@repr(C)
+pub struct Shop {
+    time: f32, rng: u32, done: u32, regrow: f32,
+    // 고개와 표정
+    yaw: f32, pitch: f32, yaw_v: f32, pitch_v: f32, yaw_to: f32, pitch_to: f32,
+    blink: f32, blink_in: f32, wince: f32, look: V3,
+    mood: [f32; 12], shock: f32, glare: f32, bliss: f32, missed: [u32; 2],
+    // 손끝(화면에서 쏜 빛)
+    from: V3, dir: V3, from_to: V3, dir_to: V3, gap: f32,
+    held: u32, contact: u32, hover: u32,
+    /// 화면이 작을수록 큰 값. 같은 손동작이 더 빠르게 읽히는 만큼 봐준다(1이 보통).
+    hand: f32,
+    /// 커서가 얼굴 위를 지나는 속도.
+    dash: f32,
+    // 면도기
+    goal: V3, at: V3, n: V3, head: V3, handle: V3, tug: V3,
+    speed: f32, load: f32, strain: f32, clog: f32, travel: f32, lift: f32, sense: f32, cuts: f32,
+    stroke: u32, stuck: u32,
+    // 거품. `slick`은 날 밑의 미끄러움, `froth`는 날에 뭉친 양, `suds`는 안 깎은 수염 중 거품에 덮인 비율.
+    tool: u32, brushing: u32, dabs: u32, slick: f32, froth: f32, suds: f32,
+    /// 날의 어느 쪽 모서리로 미는 중인지(손잡이 쪽이 1).
+    front: f32,
+    // 기록
+    clock: f32, strokes: u32, nicked: u32, lost: f32, smoothed: u32,
+    total: [f32; 8], left: [f32; 8],
+    piece_at: u32, stain_at: u32, dirty_lo: u32, dirty_hi: u32, events: u32,
+    stains: [V3; 24],
+    nicks: [Nick; 24],
+    drops: [Drop; 64],
+    event: [Event; 32],
+    hairs: [Hair; 15000],
+    pieces: [Piece; 5000],
+    // 지도 계산표
+    lon_sin: [f32; 832], lon_cos: [f32; 832],
+    lat_sin: [f32; 544], lat_cos: [f32; 544],
+    far: [f32; 113152],
+    skin: [u8; 1810432],
+    /// 거품 두께. 피부 지도와 같은 칸을 쓴다.
+    foam: [u8; 452608],
+}
+
+pub fn Shop.blank() -> Shop {
+    let o = V3.default()
+    Shop {
+        time: 0.0, rng: 0, done: 0, regrow: 0.0,
+        yaw: 0.0, pitch: 0.0, yaw_v: 0.0, pitch_v: 0.0, yaw_to: 0.0, pitch_to: 0.0,
+        blink: 0.0, blink_in: 0.0, wince: 0.0, look: o,
+        mood: [0.0f32; 12], shock: 0.0, glare: 0.0, bliss: 0.0, missed: [0u32; 2],
+        from: o, dir: o, from_to: o, dir_to: o, gap: 0.0,
+        held: 0, contact: 0, hover: 0, hand: 1.0, dash: 0.0,
+        goal: o, at: o, n: o, head: o, handle: o, tug: o,
+        speed: 0.0, load: 0.0, strain: 0.0, clog: 0.0, travel: 0.0, lift: 0.0, sense: 0.0, cuts: 0.0,
+        stroke: 0, stuck: 0,
+        tool: 0, brushing: 0, dabs: 0, slick: 0.0, froth: 0.0, suds: 0.0, front: 1.0,
+        clock: 0.0, strokes: 0, nicked: 0, lost: 0.0, smoothed: 0,
+        total: [0.0f32; 8], left: [0.0f32; 8],
+        piece_at: 0, stain_at: 0, dirty_lo: 0, dirty_hi: 0, events: 0,
+        stains: [V3.default(); 24], nicks: [Nick.default(); 24], drops: [Drop.default(); 64], event: [Event.default(); 32],
+        hairs: [Hair.default(); 15000], pieces: [Piece.default(); 5000],
+        lon_sin: [0.0f32; 832], lon_cos: [0.0f32; 832], lat_sin: [0.0f32; 544], lat_cos: [0.0f32; 544],
+        far: [0.0f32; 113152], skin: [0u8; 1810432], foam: [0u8; 452608],
+    }
+}
+
+@overflow(wrap)
+pub fn Shop.word(mut w: Shop) -> u32 {
+    let s = w.rng
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    w.rng = s
+    s
+}
+
+/// [0, 1)
+pub fn Shop.unit(mut w: Shop) -> f32 { (w.word() >> 8).to_f32() / 16777216.0 }
+
+pub fn Shop.between(mut w: Shop, lo: f32, hi: f32) -> f32 {
+    let u = w.unit()
+    lo + (hi - lo) * u
+}
+
+pub fn Shop.emit(mut w: Shop, kind: f32, a: f32, b: f32, at: V3) {
+    let i = w.events.to_u64()
+    if i >= EVENTS { return }
+    let p = w.to_world(at)
+    w.event[i] = Event { kind, a, b, x: p.x, y: p.y, z: p.z }
+    w.events += 1
+}

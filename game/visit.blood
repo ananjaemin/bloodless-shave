@@ -1,0 +1,271 @@
+/// 손님 한 명의 진행: 앉히기, 한 프레임 돌리기, 마무리, JS에 넘길 숫자와 그릴 목록.
+namespace shave
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Strand { root: V3, seed: f32, n: V3, wide: f32 }
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Bend { dir: V3, len: f32 }
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Bit { p: V3, seed: f32, dir: V3, len: f32 }
+
+/// 핏방울과 휴지와 거품 덩이. `kind` 0 피, 1 휴지, 2 거품. `n`은 납작해지는 방향이다.
+@derive(Copy, Default)
+@repr(C)
+pub struct Blob { p: V3, size: f32, n: V3, kind: f32, a: f32, b: f32, c: f32, d: f32 }
+
+pub const STEP: f32 = 0.0083334
+
+/// 처음 한 번: 얼굴을 재고 수염을 심는다.
+pub fn Shop.open(mut w: Shop, seed: u32) {
+    w.rng = seed | 1
+    w.survey()
+    w.plant()
+    w.fresh_skin()
+    w.count()
+    w.blink_in = 2.0
+    w.hand = 1.0
+    w.goal = settle(v3(0.75, -0.55, 0.5))
+    w.at = w.goal
+    w.n = normal_at(w.at)
+    w.handle = v3(0.4, -0.9, 0.0).flat(w.n).unit_or(v3(0.0, -1.0, 0.0))
+    w.head = w.handle
+    w.lift = 0.11
+    w.look = v3(0.0, 0.0, 1.0)
+}
+
+/// 수염을 다시 기르고 새로 시작한다.
+pub fn Shop.again(mut w: Shop) {
+    w.take(TOOL_RAZOR)
+    w.rinse()
+    w.done = 0
+    w.regrow = 0.0001
+    w.clock = 0.0
+    w.strokes = 0
+    w.nicked = 0
+    w.lost = 0.0
+    w.smoothed = 0
+    w.strain = 0.0
+    w.shock = 0.0
+    w.glare = 0.0
+    w.bliss = 0.0
+    for i in 0..NICKS { w.nicks[i].live = 0 }
+    for i in 0..DROPS { w.drops[i].mode = 0 }
+    for i in 0..STAINS { w.stains[i] = v3(0.0, 0.0, 0.0) }
+    for i in 0..PIECES { w.pieces[i].mode = 0 }
+    w.pose(0.0, 0.0)
+}
+
+pub fn Shop.finish(mut w: Shop) {
+    w.take(TOOL_RAZOR)
+    w.done = 1
+    w.pose(0.0, 0.0)
+}
+
+/// 한 프레임. 커서 빛은 프레임 사이를 고르게 나눠 따라간다.
+pub fn Shop.advance(mut w: Shop, dt: f32, from: V3, dir: V3, held: bool) {
+    let span = if dt > 0.0 { std.f32.min(dt, 0.05) } else { 0.0f32 }
+    let n = std.num.max(std.f32.ceil(span / STEP).to_u64(), 1)
+    let h = span / n.to_f32()
+    let ok = std.f32.is_finite(from.dot(from) + dir.dot(dir)) && dir.len() > 0.01
+    if ok {
+        if w.dir_to.len() < 0.01 {
+            w.from = from
+            w.dir = dir
+        }
+        w.from_to = from
+        w.dir_to = dir
+    }
+    let a = w.from
+    let b = w.dir
+    for i in 0..n {
+        let t = (i + 1).to_f32() / n.to_f32()
+        w.tick(h, a.lerp(w.from_to, t), b.lerp(w.dir_to, t), held)
+    }
+    w.from = w.from_to
+    w.dir = w.dir_to
+    w.count()
+}
+
+pub fn Shop.tick(mut w: Shop, dt: f32, from: V3, dir: V3, held: bool) {
+    w.time += dt
+    if w.regrow > 0.0 {
+        let was = w.regrow
+        w.regrow += dt / 1.8
+        w.grow(w.regrow)
+        if was < 0.30 && w.regrow >= 0.30 { w.fresh_skin() }
+        if w.regrow >= 1.0 { w.regrow = 0.0 }
+    }
+    if dir.len() > 0.01 {
+        let eye = w.unturn(dir).unit_or(v3(0.0, 0.0, -1.0))
+        let (p, gap) = w.find(w.from_world(from), eye)
+        if p.y < -1.16 { p = settle(v3(p.x, -1.16, p.z)) }
+        // 턱선 너머 목처럼 깊이가 확 바뀌면 날을 들었다가 새 자리에 다시 댄다.
+        let jump = p.sub(w.goal)
+        let deep = std.f32.abs(jump.dot(eye))
+        if w.contact == 1 && deep > 0.12 && deep > jump.len() * 0.78 { w.lift_off() }
+        // 코나 턱선을 넘을 때 깊이가 바뀌는 것은 손놀림으로 치지 않는다.
+        if dt > 0.0 { w.dash += (jump.flat(eye).len() / dt - w.dash) * std.f32.min(dt * 30.0, 1.0) }
+        w.goal = p
+        w.gap = gap
+    }
+    w.press(held)
+    let pull = w.drag(dt)
+    w.hover = if w.contact == 0 && w.gap < 0.02 { w.nick_near(w.goal).to_u32() } else { NICKS.to_u32() }
+    w.emote(pull, dt)
+    w.feel(dt)
+    w.bleed(dt)
+    w.flow(dt)
+    w.fall(dt)
+    if w.strokes > 0 && w.done == 0 { w.clock += dt }
+}
+
+/// 남긴 모양에 붙일 이름 번호. 순서는 `web/shell.js`의 STYLES와 같다.
+pub fn Shop.style(w: Shop) -> u32 {
+    let r = [0.0f32; 8]
+    for z in 0..7u64 { r[z] = w.left[z] / std.f32.max(w.total[z], 1.0) }
+    let all = w.remaining()
+    let sides = (r[2] + r[3]) * 0.5
+    if all > 0.93 { return 1 }
+    let lip = r[0] > 0.55
+    let chin = r[1] > 0.45
+    // 콧수염은 전체의 3%뿐이라, 다 밀었는지 보기 전에 먼저 살핀다.
+    if lip && !chin && sides < 0.2 && r[4] < 0.35 { return 2 }
+    if all < 0.035 { return 0 }
+    if std.f32.abs(r[2] - r[3]) > 0.6 { return 6 }
+    if lip && chin && sides < 0.3 { return 3 }
+    if !lip && chin && sides < 0.3 { return 4 }
+    if !lip && !chin && sides > 0.6 { return 5 }
+    if r[4] > 0.5 && !lip && !chin && sides < 0.3 { return 7 }
+    if all < 0.12 { return 8 }
+    9
+}
+
+pub fn Shop.strands(w: Shop, mut out: [Strand]) -> u64 {
+    let n = std.num.min(HAIRS, out.len())
+    for i in 0..n {
+        let h = w.hairs[i]
+        let wide: f32 = if h.zone == BROW_L || h.zone == BROW_R { 0.0085 } else { mix(0.0065, 0.0115, smooth(0.05, 0.16, h.full)) + h.seed * 0.004 }
+        out[i] = Strand { root: h.root, seed: h.seed, n: h.n, wide }
+    }
+    n
+}
+
+pub fn Shop.bends(w: Shop, mut out: [Bend]) -> u64 {
+    let n = std.num.min(HAIRS, out.len())
+    for i in 0..n {
+        let h = w.hairs[i]
+        // 거품에 덮인 가닥은 숨긴다.
+        let foam = w.foam[h.cell.to_u64()].to_f32() / 255.0
+        out[i] = Bend { dir: h.rest.add(h.bend).unit_or(h.n), len: h.len * (1.0f32 - smooth(0.08, 0.34, foam)) }
+    }
+    n
+}
+
+pub fn Shop.bits(w: Shop, mut out: [Bit]) -> u64 {
+    let n: u64 = 0
+    for i in 0..PIECES {
+        let q = w.pieces[i]
+        if q.mode == 0 || n >= out.len() { continue }
+        let p = q.p
+        let dir = q.dir
+        if q.mode == 1 {
+            let (a, b) = w.on_blade(q)
+            p = a
+            dir = b
+        }
+        out[n] = Bit { p, seed: q.seed, dir, len: q.len }
+        n += 1
+    }
+    n
+}
+
+pub fn Shop.blobs(w: Shop, mut out: [Blob]) -> u64 {
+    let n: u64 = 0
+    if out.len() < NICKS + DROPS + LUMPS { return 0 }
+    for k in w.nicks {
+        if k.live == 0 { continue }
+        let up = w.turn(k.n)
+        if k.paper > 0.0 {
+            let drop = smooth(9.0, 8.4, k.paper)
+            let pop = 1.0f32 + std.f32.exp(-k.paper * 11.0) * 0.5
+            out[n] = Blob { p: w.to_world(k.p.mad(k.n, 0.006)), size: 0.062 * pop * drop, n: up, kind: 1.0, a: k.soak, b: k.turn, c: 0.0, d: 0.0 }
+        } else {
+            out[n] = Blob { p: w.to_world(k.p), size: 0.006 + std.f32.min(k.bead, 1.0) * 0.013, n: up, kind: 0.0, a: 0.75, b: k.turn, c: 0.0, d: 0.0 }
+        }
+        n += 1
+    }
+    for d in w.drops {
+        if d.mode == 1 {
+            let hang = std.f32.min(d.wet, 0.7)
+            out[n] = Blob { p: w.to_world(d.p.mad(d.n, hang * d.size * 0.8)), size: d.size, n: w.turn(d.n), kind: 0.0, a: 0.62 + hang * 0.9, b: d.seed, c: 0.0, d: 0.0 }
+            n += 1
+        } else if d.mode == 2 {
+            out[n] = Blob { p: d.p, size: d.size * 0.85, n: v3(0.0, 1.0, 0.0), kind: 0.0, a: 1.35, b: d.seed, c: 0.0, d: 0.0 }
+            n += 1
+        }
+    }
+    w.lumps(mut out, n)
+}
+
+priv fn put3(mut out: [f32], i: u64, v: V3) {
+    out[i] = v.x
+    out[i + 1] = v.y
+    out[i + 2] = v.z
+}
+
+/// JS가 읽는 숫자들. 순서는 `web/shell.js`의 H와 같다.
+pub fn Shop.report(mut w: Shop, mut out: [f32]) {
+    if out.len() < 96 { return }
+    out[0] = w.yaw
+    out[1] = w.pitch
+    out[2] = std.f32.max(std.f32.sin(w.blink * std.f32.PI), std.f32.max(smooth(0.35, 1.0, w.strain) * 0.5, std.f32.max(smooth(0.25, 0.6, w.wince), smooth(0.35, 0.95, w.bliss) * 0.92)))
+    out[3] = w.wince
+    put3(mut out, 4, w.look)
+    out[7] = w.contact.to_f32()
+    out[8] = w.sense
+    out[9] = w.load
+    out[10] = std.f32.min(w.strain, 1.0)
+    out[11] = std.f32.min(w.clog, 1.0)
+    out[12] = w.cuts
+    out[13] = w.remaining()
+    out[14] = w.nicked.to_f32()
+    out[15] = w.lost
+    out[16] = w.clock
+    out[17] = if w.hover < NICKS.to_u32() { 1.0 } else { 0.0 }
+    put3(mut out, 18, w.at)
+    put3(mut out, 21, w.tug)
+    put3(mut out, 24, w.to_world(w.blade_at()))
+    put3(mut out, 27, w.turn(w.n.cross(w.handle)))
+    put3(mut out, 30, w.turn(w.n))
+    put3(mut out, 33, w.turn(w.handle))
+    put3(mut out, 36, w.to_world(w.goal))
+    let open: f32 = 0.0
+    for k in w.nicks { if k.live == 1 && k.paper <= 0.0 && k.flow > 0.0 { open += 1.0 } }
+    out[39] = open
+    out[40] = w.done.to_f32()
+    out[41] = w.regrow
+    for z in 0..7u64 { out[42 + z] = w.left[z] / std.f32.max(w.total[z], 1.0) }
+    out[49] = w.lift
+    out[50] = w.dirty_lo.to_f32()
+    out[51] = w.dirty_hi.to_f32()
+    out[52] = w.strokes.to_f32()
+    out[53] = w.gap
+    out[54] = w.held.to_f32()
+    out[55] = w.style().to_f32()
+    out[56] = w.yaw_to
+    out[57] = w.pitch_to
+    out[58] = w.travel
+    out[59] = w.tool.to_f32()
+    out[60] = w.suds
+    out[61] = w.brushing.to_f32()
+    out[62] = w.slick
+    out[63] = w.leftover()
+    for k in 0..MUSCLES { out[64 + k] = w.mood[k] }
+    w.dirty_lo = MAP_H.to_u32()
+    w.dirty_hi = 0
+}

@@ -1,0 +1,16 @@
+.DS_Store
+node_modules/
+*.log
+
+# Blood build cache and downloaded font cache
+game/.blood/
+web/fonts/
+
+# Rendered videos and local social-post drafts
+video/*.mp4
+video/post.md
+
+# Development screenshots (keep only README/OG showcase images)
+shots/*
+!shots/foam.jpg
+!shots/video.jpg

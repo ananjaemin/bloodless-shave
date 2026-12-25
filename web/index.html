@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{{title}}</title>
+<meta name="description" content="{{desc}}">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{desc}}">
+<meta property="og:image" content="https://ananjaemin.github.io/bloodless-shave/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{title}}">
+<meta name="twitter:description" content="{{desc}}">
+<meta name="twitter:image" content="https://ananjaemin.github.io/bloodless-shave/og.jpg">
+<style>/*FONTS*/
+/*CSS*/</style>
+</head>
+<body class="intro">
+<canvas id="view" aria-label="{{canvas}}"></canvas>
+<svg id="tether" aria-hidden="true"><line/><circle r="5"/></svg>
+<h1><span>{{h1a}}</span><span>{{h1b}}</span></h1>
+<a id="made" href="https://blood-lang.org" target="_blank" rel="noopener">{{made}}</a>
+<p id="lead">{{lead}}</p>
+<div id="left"><b>100</b><small>{{left}}</small></div>
+<div id="nicks"><b>0</b><small>{{nicks}}</small></div>
+<div id="errors" aria-live="polite"></div>
+<div id="hint" role="status"></div>
+<nav id="poses">
+  <button data-yaw="0.95" data-pitch="0.05">{{poseL}}</button><button data-yaw="0" data-pitch="0">{{poseF}}</button><button data-yaw="-0.95" data-pitch="0.05">{{poseR}}</button><button data-yaw="0" data-pitch="0.72">{{poseN}}</button>
+</nav>
+<div id="kit"><button data-tool="0">{{razor}}</button><button data-tool="1">{{brush}}</button><button data-tool="2">{{towel}}</button></div>
+<div id="tools"><button id="mute">{{mute}}</button><button id="done">{{done}}</button></div>
+<section id="card" hidden>
+  <h2></h2><p></p>
+  <dl><div><dt>{{cCut}}</dt><dd id="c-cut"></dd></div><div><dt>{{cNick}}</dt><dd id="c-nick"></dd></div><div><dt>{{cLost}}</dt><dd id="c-lost"></dd></div><div><dt>{{cTime}}</dt><dd id="c-time"></dd></div></dl>
+  <div class="row"><button id="again" class="main">{{again}}</button><button id="photo">{{photo}}</button></div>
+</section>
+<script>/*TEXT*/
+/*WASM*/
+/*SHADERS*/
+/*RENDER*/
+/*SHELL*/</script>
+</body>
+</html>

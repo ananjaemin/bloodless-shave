@@ -1,0 +1,85 @@
+/// 잘려 나간 털. 날에 붙어 있다가 면도기를 떼면 우수수 떨어져 가운에 쌓인다.
+namespace shave
+
+pub const STUCK_MAX: u32 = 190
+
+/// `front`는 날의 어느 쪽 모서리로 미는 중인지(손잡이 쪽이 1)다.
+pub fn Shop.clip(mut w: Shop, h: Hair, u: f32, front: f32) {
+    let i = w.piece_at.to_u64()
+    w.piece_at = ((i + 1) % PIECES).to_u32()
+    if w.pieces[i].mode == 1 { w.stuck -= 1 }
+    let seed = w.unit()
+    if w.stuck < STUCK_MAX {
+        w.stuck += 1
+        // 날 앞에 층층이 쌓이는 자리: v = (날 방향, 높이, 앞뒤)
+        let up = w.unit()
+        let tilt = w.unit()
+        w.pieces[i] = Piece {
+            p: h.root, v: v3(u, 0.008 + up * 0.050, front * (0.082 + up * 0.012)),
+            dir: v3((seed - 0.5) * 2.8, 0.25 + tilt * 0.5, front * 0.35), len: std.f32.min(h.len * 0.45, 0.062), seed, spin: 0.0, mode: 1,
+        }
+        return
+    }
+    let p = w.to_world(h.root.mad(h.n, 0.04))
+    let d = w.turn(h.rest)
+    let drift = v3(w.between(-0.4, 0.4), w.between(-0.1, 0.5), w.between(0.1, 0.6))
+    let spin = w.between(-9.0, 9.0)
+    w.pieces[i] = Piece { p, v: drift, dir: d, len: std.f32.min(h.len * 0.6, 0.10), seed, spin, mode: 2 }
+}
+
+/// 날에 붙은 털이 지금 놓인 자리와 방향(월드 좌표).
+pub fn Shop.on_blade(w: Shop, q: Piece) -> (V3, V3) {
+    let axis = w.n.cross(w.handle)
+    let p = w.blade_at().mad(axis, q.v.x).mad(w.n, q.v.y).mad(w.handle, q.v.z)
+    let d = axis.mul(q.dir.x).mad(w.n, q.dir.y).mad(w.handle, q.dir.z)
+    (w.to_world(p), w.turn(d).unit_or(v3(0.0, 1.0, 0.0)))
+}
+
+/// 면도기를 떼어 날을 턴다.
+pub fn Shop.shake_off(mut w: Shop) {
+    for i in 0..PIECES {
+        let q = w.pieces[i]
+        if q.mode != 1 { continue }
+        let (p, d) = w.on_blade(q)
+        let v = v3(w.between(-0.5, 0.5), w.between(-0.2, 0.7), w.between(0.1, 0.8))
+        let spin = w.between(-11.0, 11.0)
+        w.pieces[i] = Piece { p, v, dir: d, len: q.len * 1.5, seed: q.seed, spin, mode: 2 }
+    }
+    w.stuck = 0
+    w.clog = 0.0
+}
+
+pub fn Shop.fall(mut w: Shop, dt: f32) {
+    let drag = std.f32.exp(-2.4f32 * dt)
+    for i in 0..PIECES {
+        let q = w.pieces[i]
+        if q.mode != 2 { continue }
+        let flutter = std.f32.sin(w.time * 7.0 + q.seed * 40.0) * 1.1
+        let v = v3((q.v.x + flutter * dt) * drag, (q.v.y - dt * 3.6) * drag, q.v.z * drag)
+        let p = q.p.mad(v, dt)
+        // 얼굴 속으로 파고들지 않게 밀어낸다.
+        let local = w.from_world(p)
+        if local.y > -1.25 {
+            let d = head_sdf(local)
+            if d < 0.015 {
+                let n = w.turn(normal_at(local))
+                p = p.mad(n, 0.015f32 - d)
+                v = v.flat(n)
+            }
+        }
+        let turn = v3(std.f32.sin(q.seed * 50.0), 0.6, std.f32.cos(q.seed * 50.0)).cross(q.dir)
+        let dir = q.dir.mad(turn, q.spin * dt).unit_or(q.dir)
+        let floor = cape_y(p.x, p.z) + 0.006 + q.seed * 0.02
+        let mode: u32 = 2
+        if p.y < floor {
+            mode = 3
+            p.y = floor
+            dir = v3(dir.x, dir.y * 0.12 + 0.05, dir.z).unit_or(v3(1.0, 0.0, 0.0))
+        }
+        if p.y < -4.0 { mode = 0 }
+        w.pieces[i].p = p
+        w.pieces[i].v = v
+        w.pieces[i].dir = dir
+        w.pieces[i].mode = mode
+    }
+}

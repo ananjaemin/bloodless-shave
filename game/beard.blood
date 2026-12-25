@@ -1,0 +1,287 @@
+/// 수염 가닥: 심기, 흔들림, 잘리기, 다시 자라기.
+namespace shave
+
+/// 앞쪽 칸은 눈썹 몫이다.
+pub const BROWS: u64 = 1500
+/// 날에 이만큼의 털(길이의 합)이 끼면 꽉 찬다.
+pub const CLOG_FULL: f32 = 150.0
+/// 날의 절반 너비.
+pub const BLADE: f32 = 0.162
+
+pub fn zone_of(p: V3, n: V3) -> u32 {
+    if p.y > 0.15 { return if p.x < 0.0 { BROW_L } else { BROW_R } }
+    if lip_zone(p) { return MUSTACHE }
+    if p.y < -0.97 || (n.y < -0.62 && p.z < 0.62) { return NECK }
+    if std.f32.abs(p.x) < 0.30 && p.z > 0.4 { return CHIN }
+    if p.x < 0.0 { LEFT } else { RIGHT }
+}
+
+priv const TRIM_R: V3 = V3 { x: 0.665, y: 0.71, z: 0.79 }
+priv const TRIM_C: V3 = V3 { x: 0.0, y: -0.62, z: 0.20 }
+
+/// 다듬은 수염의 둥근 겉면까지 `p`에서 `d` 방향으로 남은 거리.
+priv fn groomed(p: V3, d: V3) -> f32 {
+    let r = TRIM_R
+    let c = TRIM_C
+    let o = v3((p.x - c.x) / r.x, (p.y - c.y) / r.y, (p.z - c.z) / r.z)
+    let e = v3(d.x / r.x, d.y / r.y, d.z / r.z)
+    let a = e.dot(e)
+    let b = o.dot(e)
+    let q = b * b - a * (o.dot(o) - 1.0)
+    if q <= 0.0 { return 0.0 }
+    (std.f32.sqrt(q) - b) / a
+}
+
+/// 피부 위 `p`에서 `d` 쪽으로 다듬은 수염의 두께.
+pub fn pile(p: V3, d: V3) -> f32 { std.f32.clamp(groomed(p, d), 0.0, 0.50) }
+
+/// 빛이 수염 겉면에 처음 닿는 점. 닿지 않으면 두 번째 값이 false다.
+priv fn fringe(from: V3, dir: V3) -> (V3, bool) {
+    let r = TRIM_R
+    let q = from.sub(TRIM_C)
+    let o = v3(q.x / r.x, q.y / r.y, q.z / r.z)
+    let e = v3(dir.x / r.x, dir.y / r.y, dir.z / r.z)
+    let a = e.dot(e)
+    let b = o.dot(e)
+    let s = b * b - a * (o.dot(o) - 1.0)
+    if s <= 0.0 { return (from, false) }
+    (from.mad(dir, (-b - std.f32.sqrt(s)) / a), true)
+}
+
+/// 커서가 가리키는 피부. 빛이 턱선을 벗어나 목이나 허공으로 빠져도, 거기 보이는 것이 긴 수염이면 그 털이 난 피부를 찾는다.
+pub fn Shop.find(w: Shop, from: V3, dir: V3) -> (V3, f32) {
+    let (p, gap) = aim(from, dir)
+    let (e, hit) = fringe(from, dir)
+    if hit && (gap > 0.004 || p.sub(e).len() > 0.42) && head_sdf(e) > 0.02 {
+        let q = settle(e)
+        if w.shaggy(q) { return (q, 0.0) }
+    }
+    (p, gap)
+}
+
+/// 그 자리에 긴 수염이 남아 있는지.
+pub fn Shop.shaggy(w: Shop, p: V3) -> bool {
+    w.skin[cell_of(p) * 4] > 128 && p.y < 0.15
+}
+
+priv fn sprout(p: V3, n: V3, seed: f32) -> Hair {
+    let zone = zone_of(p, n)
+    let g = grain_at(p, n)
+    let q = p.mul(8.0)
+    let swirl = v3(noise3(q) - 0.5, noise3(q.add(v3(31.0, 7.0, 3.0))) - 0.5, noise3(q.add(v3(5.0, 47.0, 11.0))) - 0.5)
+    if zone == BROW_L || zone == BROW_R {
+        let s: f32 = if p.x < 0.0 { -1.0 } else { 1.0 }
+        let side = v3(s, 0.35 - std.f32.abs(p.x) * 1.4, 0.0).flat(n).unit_or(g)
+        let rest = side.mad(n, 0.38).mad(swirl, 0.4).unit_or(n)
+        let full = mix(0.075, 0.045, smooth(0.2, 0.46, std.f32.abs(p.x))) * (seed * 0.4 + 0.8)
+        return Hair { root: p, n, rest, len: full, full, seed, zone, ..Hair.default() }
+    }
+    // 억세고 곱슬한 수염이라 가닥마다 방향이 조금씩 다르다.
+    let f = p.mul(46.0)
+    let curl = v3(noise3(f) - 0.5, noise3(f.add(v3(13.0, 5.0, 29.0))) - 0.5, noise3(f.add(v3(41.0, 17.0, 2.0))) - 0.5)
+    let rest = g.mul(0.46).mad(n, 0.88).mad(v3(0.0, -1.0, 0.0), 0.12).mad(swirl, 0.45).mad(curl, 0.95).unit_or(n)
+    let full = std.f32.clamp(groomed(p, rest), 0.085, 0.46)
+    // 목덜미와 경계선은 짧게, 콧수염은 입을 덮지 않게.
+    full = full * mix(1.0, 0.30, smooth(0.50, 0.12, p.z) * smooth(-0.80, -0.95, p.y))
+    if zone == MUSTACHE { full = std.f32.min(full, std.f32.max(p.y + 0.550, 0.0) + 0.072) }
+    if zone == MUSTACHE { full = std.f32.min(full, 0.15) }
+    full = full * mix(0.45, 1.0, smooth(0.3, 1.0, beard_at(p))) * (seed * 0.22 + 0.86)
+    full = std.f32.max(full, 0.05)
+    Hair { root: p, n, rest, len: full, full, seed, zone, ..Hair.default() }
+}
+
+/// 얼굴에 가닥을 고르게 심는다. 넓이가 같으면 가닥 수도 같도록 뽑는다.
+pub fn Shop.plant(mut w: Shop) {
+    let brows: u64 = 0
+    let beards = BROWS
+    for z in 0..ZONES { w.total[z] = 0.0 }
+    for k in 0..900000u64 {
+        if brows >= BROWS && beards >= HAIRS { break }
+        let u = quasi(k, 0.7548776662)
+        let v = quasi(k, 0.5698402910)
+        let i = std.num.min((((u * 2.0 - 1.0) * FACE_LON / LON * 0.5 + 0.5) * MAP_W.to_f32()).to_u64(), MAP_W - 1)
+        let s = mix(w.lat_sin[0], std.f32.sin(FACE_LAT), v)
+        let lat = std.f32.asin(s)
+        let j = std.num.min(((lat - LAT_LO) / (LAT_HI - LAT_LO) * MAP_H.to_f32()).to_u64(), MAP_H - 1)
+        let jitter = v3(w.unit() - 0.5, w.unit() - 0.5, w.unit() - 0.5)
+        let near = w.texel(i, j).mad(jitter, 0.006)
+        let brow = brow_at(near)
+        let hair = std.f32.max(brow, beard_at(near))
+        if hair < 0.12 { continue }
+        let full = if brow > 0.05 { brows >= BROWS } else { beards >= HAIRS }
+        if full { continue }
+        let p = settle(near)
+        if std.f32.max(brow_at(p), beard_at(p)) < 0.05 { continue }
+        let n = normal_at(p)
+        let d = p.sub(map_center())
+        let r = d.len()
+        let area = r * r * r / std.f32.max(d.dot(n), 0.12)
+        let luck = w.unit()
+        if luck * 2.6 > area * hair { continue }
+        let seed = w.unit()
+        let h = sprout(p, n, seed)
+        h.cell = cell_of(p).to_u32()
+        w.total[h.zone.to_u64()] += 1.0
+        if brow > 0.05 {
+            w.hairs[brows] = h
+            brows += 1
+        } else {
+            w.hairs[beards] = h
+            beards += 1
+        }
+    }
+}
+
+/// k번째 준난수. f32로는 큰 k에서 정밀도가 모자라 f64로 센다.
+priv fn quasi(k: u64, step: f64) -> f32 {
+    let x = k.to_f64() * step
+    (x - std.f64.floor(x)).to_f32()
+}
+
+/// 날에 밀리는 털은 진행 방향으로 눕고, 벗어나면 튕겨 돌아온다. 날 바로 앞의 털 양을 돌려준다.
+pub fn Shop.sway(mut w: Shop, dir: V3, dt: f32) -> f32 {
+    let at = w.at
+    let axis = w.n.cross(w.head)
+    let on = w.contact == 1 || w.brushing == 1
+    let ahead: f32 = 0.0
+    for h in mut w.hairs {
+        if h.len <= 0.0 { continue }
+        let push = v3(0.0, 0.0, 0.0)
+        let d = h.root.sub(at)
+        if on && std.f32.abs(d.x) < 0.3 && std.f32.abs(d.y) < 0.3 && std.f32.abs(d.z) < 0.3 {
+            let v = d.dot(dir)
+            let u = std.f32.abs(d.dot(axis))
+            if u < BLADE + 0.03 && v > -0.03 && v < 0.13 {
+                if v > 0.0 && v < 0.07 { ahead += if h.len > STUB { h.len } else { 0.012 } }
+                push = dir.mul((1.0f32 - std.f32.abs(v) / 0.13) * 1.1).mad(h.n, -0.25)
+            }
+        }
+        if h.len <= STUB { continue }
+        let busy = push.dot(push) + h.bend.dot(h.bend) + h.vel.dot(h.vel)
+        if busy < 0.00001 { continue }
+        h.vel = h.vel.mad(push.sub(h.bend).mul(420.0).mad(h.vel, -17.0), dt)
+        h.bend = h.bend.mad(h.vel, dt)
+    }
+    ahead / 28.0
+}
+
+/// 날이 `moved`만큼 쓸고 지나간 자리의 털을 자른다. 날이 꽉 막히면 몇 가닥씩 놓친다.
+pub fn Shop.mow(mut w: Shop, dir: V3, moved: f32) {
+    let axis = w.n.cross(w.head)
+    let grip = 0.997f32 - smooth(0.95, 1.25, w.clog) * 0.30
+    let counter = dir.dot(grain_at(w.at, w.n)) < -0.25
+    let at = w.at
+    let n = w.n
+    for i in 0..HAIRS {
+        let h = w.hairs[i]
+        if h.len <= 0.0 || h.tried == w.stroke { continue }
+        let d = h.root.sub(at)
+        let v = d.dot(dir)
+        let rooted = std.f32.abs(d.dot(axis)) < BLADE && std.f32.abs(d.dot(n)) < 0.11 && v < 0.012 && v > -moved - 0.012
+        if !rooted {
+            // 뿌리는 밖에 있어도 날 위로 늘어진 털은 끝이 잘린다. 그래야 깎인 띠의 가장자리가 또렷하다.
+            if h.len < 0.07 || d.dot(d) > 0.20 { continue }
+            let tip = d.mad(h.rest, h.len)
+            let e = tip.dot(dir)
+            if std.f32.abs(tip.dot(axis)) < BLADE && e < 0.03 && e > -moved - 0.05 && std.f32.abs(tip.dot(n)) < 0.30 {
+                w.hairs[i].len = std.f32.max(h.len * 0.72, 0.065)
+            }
+            continue
+        }
+        w.hairs[i].tried = w.stroke
+        let luck = w.unit()
+        if luck > grip { continue }
+        if h.len > STUB {
+            w.clog = std.f32.min(w.clog + h.len / CLOG_FULL, 1.3)
+            w.cuts += 1.0
+            w.clip(h, d.dot(axis), if dir.dot(w.head) < 0.0 { -1.0 } else { 1.0 })
+            w.hairs[i].len = if counter { 0.0 } else { STUB }
+        } else {
+            w.cuts += 0.35
+            w.hairs[i].len = 0.0
+        }
+        w.hairs[i].bend = v3(0.0, 0.0, 0.0)
+        w.hairs[i].vel = v3(0.0, 0.0, 0.0)
+    }
+    w.scrape(dir, axis, moved, counter, grip)
+}
+
+/// 같은 자리를 피부 지도에도 남긴다.
+priv fn Shop.scrape(mut w: Shop, dir: V3, axis: V3, moved: f32, counter: bool, grip: f32) {
+    let at = w.at
+    let n = w.n
+    let mark = (w.stroke % 255 + 1).to_u8()
+    let sting = (5.0f32 + w.strain * 26.0) * mix(1.3, 0.45, w.slick)
+    let suds: f32 = 0.0
+    let wax: f32 = 0.0
+    let cells: f32 = 0.0
+    let (x0, x1, y0, y1) = patch(at, BLADE + 0.03 + moved)
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let k = (j * MAP_W + i) * 4
+            if w.skin[k + 3] == mark { continue }
+            let d = w.texel(i, j).sub(at)
+            if std.f32.abs(d.dot(axis)) > BLADE || std.f32.abs(d.dot(n)) > 0.11 { continue }
+            let v = d.dot(dir)
+            if v > 0.012 || v < -moved - 0.012 { continue }
+            w.skin[k + 3] = mark
+            let foam = w.foam[k / 4]
+            if foam > FILM { suds += foam.to_f32() }
+            wax += slip(foam)
+            cells += 1.0
+            w.foam[k / 4] = if foam > FILM { FILM } else if foam > FILM / 2 { FILM / 2 } else { 0u8 }
+            let hair = w.skin[k]
+            if hair > 0 && hash3((i / 4).to_i32(), (j / 4).to_i32(), w.stroke.to_i32()) < grip + 0.02 {
+                w.skin[k] = if counter || hair <= 110 { 0u8 } else { 105u8 }
+            }
+            let wet = w.skin[k + 1]
+            let red = w.skin[k + 2].to_f32() + sting + wet.to_f32() * 0.12
+            w.skin[k + 2] = std.f32.min(red, 255.0).to_u8()
+            if wet > 0 { w.skin[k + 1] = (wet.to_f32() * 0.35).to_u8() }
+        }
+    }
+    // 방금 걷어 낸 거품이 날을 미끄럽게 한다. 이미 지나간 자리를 또 밀면 곧 뻑뻑해진다.
+    let fresh: f32 = if cells > 0.0 { wax / cells } else { 0.0 }
+    w.slick += (fresh - w.slick) * std.f32.min(moved * 22.0, 1.0)
+    w.froth = std.f32.min(w.froth + suds * 0.0000013, 1.0)
+    w.soil(y0, y1)
+}
+
+/// 구역마다 남은 수염. 안 깎은 가닥은 1, 짧게 남은 가닥은 0.25로 센다.
+pub fn Shop.count(mut w: Shop) {
+    let sum = [0.0f32; 8]
+    let long: f32 = 0.0
+    let under: f32 = 0.0
+    for i in 0..HAIRS {
+        let h = w.hairs[i]
+        if h.len <= 0.0 { continue }
+        if h.len > STUB && h.zone < BROW_L {
+            long += 1.0
+            if w.foam[h.cell.to_u64()] > 110 { under += 1.0 }
+        }
+        sum[h.zone.to_u64()] += if h.len > STUB { 1.0f32 } else { 0.25f32 }
+    }
+    w.left = sum
+    w.suds = if long > 200.0 { under / long } else { 0.0 }
+}
+
+/// 눈썹을 뺀 수염이 남은 비율(0..1).
+pub fn Shop.remaining(w: Shop) -> f32 {
+    let a: f32 = 0.0
+    let b: f32 = 0.0
+    for z in 0..5u64 {
+        a += w.left[z]
+        b += w.total[z]
+    }
+    a / std.f32.max(b, 1.0)
+}
+
+/// 다시 자라는 장면. `t`는 0..1이다.
+pub fn Shop.grow(mut w: Shop, t: f32) {
+    for h in mut w.hairs {
+        let k = clamp01((t - h.seed * 0.45) / 0.55)
+        let e = 1.0f32 - (1.0f32 - k) * (1.0f32 - k) * (1.0f32 - k)
+        h.len = std.f32.max(h.len, h.full * e)
+        h.tried = 0
+    }
+}

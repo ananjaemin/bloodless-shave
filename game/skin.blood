@@ -1,0 +1,126 @@
+/// 피부 지도. 얼굴 가운데에서 바깥을 본 경위도로 펼쳐, 깎인 자국과 피를 픽셀로 남긴다.
+namespace shave
+
+pub fn map_center() -> V3 { v3(0.0, -0.2, 0.05) }
+
+/// 삼각함수 표와, 가운데에서 표면까지의 거리표를 채운다. 거리표는 가로세로 절반 크기다.
+pub fn Shop.survey(mut w: Shop) {
+    for i in 0..MAP_W {
+        let a = ((i.to_f32() + 0.5) / MAP_W.to_f32() * 2.0 - 1.0) * LON
+        w.lon_sin[i] = std.f32.sin(a)
+        w.lon_cos[i] = std.f32.cos(a)
+    }
+    for j in 0..MAP_H {
+        let a = LAT_LO + (j.to_f32() + 0.5) / MAP_H.to_f32() * (LAT_HI - LAT_LO)
+        w.lat_sin[j] = std.f32.sin(a)
+        w.lat_cos[j] = std.f32.cos(a)
+    }
+    let c = map_center()
+    let hw = MAP_W / 2
+    for j in 0..MAP_H / 2 {
+        for i in 0..hw {
+            let d = w.ray(i * 2, j * 2)
+            // 바깥에서 안으로 걸어 들어가 가장 바깥 면을 찾는다.
+            let r: f32 = 1.7
+            for _k in 0..60 {
+                let s = head_sdf(c.mad(d, r))
+                if s < 0.001 { break }
+                r -= std.f32.max(s * 0.85, 0.001)
+                if r < 0.1 { break }
+            }
+            w.far[j * hw + i] = r
+        }
+    }
+}
+
+@inline
+pub fn Shop.ray(w: Shop, i: u64, j: u64) -> V3 {
+    let c = w.lat_cos[j]
+    v3(w.lon_sin[i] * c, w.lat_sin[j], w.lon_cos[i] * c)
+}
+
+@inline
+pub fn Shop.texel(w: Shop, i: u64, j: u64) -> V3 {
+    let hw = MAP_W / 2
+    let hh = MAP_H / 2
+    let x = i / 2
+    let y = j / 2
+    let x1 = std.num.min(x + (i & 1), hw - 1)
+    let y1 = std.num.min(y + (j & 1), hh - 1)
+    let r = (w.far[y * hw + x] + w.far[y * hw + x1] + w.far[y1 * hw + x] + w.far[y1 * hw + x1]) * 0.25
+    map_center().mad(w.ray(i, j), r)
+}
+
+/// 표면의 점이 놓인 지도 칸(소수). 지도 밖일 수 있다.
+pub fn map_of(p: V3) -> (f32, f32) {
+    let d = p.sub(map_center())
+    let lon = std.f32.atan2(d.x, d.z)
+    let lat = std.f32.asin(std.f32.clamp(d.y / std.f32.max(d.len(), 0.001), -1.0, 1.0))
+    ((lon / LON * 0.5 + 0.5) * MAP_W.to_f32(), (lat - LAT_LO) / (LAT_HI - LAT_LO) * MAP_H.to_f32())
+}
+
+/// `p`에서 `r` 안에 드는 지도 칸 범위 (x0, x1, y0, y1). 끝은 포함하지 않는다.
+pub fn patch(p: V3, r: f32) -> (u64, u64, u64, u64) {
+    let (x, y) = map_of(p)
+    let a = r / std.f32.max(p.sub(map_center()).len(), 0.2)
+    let dy = a / (LAT_HI - LAT_LO) * MAP_H.to_f32() + 1.0
+    let lat = LAT_LO + y / MAP_H.to_f32() * (LAT_HI - LAT_LO)
+    let slim = std.f32.max(std.f32.cos(std.f32.min(std.f32.abs(lat) + a, 1.55)), 0.05)
+    let dx = a / slim / (LON * 2.0) * MAP_W.to_f32() + 1.0
+    let fw = MAP_W.to_f32()
+    let fh = MAP_H.to_f32()
+    (std.f32.clamp(x - dx, 0.0, fw).to_u64(), std.f32.clamp(x + dx + 1.0, 0.0, fw).to_u64(),
+        std.f32.clamp(y - dy, 0.0, fh).to_u64(), std.f32.clamp(y + dy + 1.0, 0.0, fh).to_u64())
+}
+
+pub fn Shop.soil(mut w: Shop, y0: u64, y1: u64) {
+    w.dirty_lo = std.num.min(w.dirty_lo, y0.to_u32())
+    w.dirty_hi = std.num.max(w.dirty_hi, y1.to_u32())
+}
+
+/// 수염 그늘을 처음 상태로 칠하고 피와 붉은 기를 지운다.
+pub fn Shop.fresh_skin(mut w: Shop) {
+    for j in 0..MAP_H {
+        for i in 0..MAP_W {
+            let p = w.texel(i, j)
+            let at = (j * MAP_W + i) * 4
+            let hair = std.f32.max(beard_at(p), brow_at(p))
+            w.skin[at] = (hair * 255.0).to_u8()
+            w.skin[at + 1] = 0
+            w.skin[at + 2] = 0
+            w.skin[at + 3] = 0
+            w.foam[at / 4] = 0
+        }
+    }
+    w.soil(0, MAP_H)
+}
+
+/// 피를 둥글게 바른다. 이미 더 두껍게 묻은 곳은 그대로 둔다.
+pub fn Shop.smear(mut w: Shop, p: V3, r: f32, thick: f32) {
+    let (x0, x1, y0, y1) = patch(p, r)
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let d = w.texel(i, j).sub(p).len() / r
+            if d >= 1.0 { continue }
+            let at = (j * MAP_W + i) * 4 + 1
+            let h = (std.f32.sqrt(1.0f32 - d * d) * thick * 255.0).to_u8()
+            if h > w.skin[at] { w.skin[at] = h }
+        }
+    }
+    w.soil(y0, y1)
+}
+
+/// 휴지로 닦는다.
+pub fn Shop.wipe(mut w: Shop, p: V3, r: f32) {
+    let (x0, x1, y0, y1) = patch(p, r)
+    for j in y0..y1 {
+        for i in x0..x1 {
+            let d = w.texel(i, j).sub(p).len() / r
+            if d >= 1.0 { continue }
+            let at = (j * MAP_W + i) * 4 + 1
+            let keep = smooth(0.7, 1.0, d)
+            w.skin[at] = (w.skin[at].to_f32() * keep).to_u8()
+        }
+    }
+    w.soil(y0, y1)
+}

@@ -1,0 +1,313 @@
+namespace shave
+
+priv const EYE: V3 = V3 { x: 0.0, y: -0.12, z: 8.0 }
+
+/// 얼굴 위의 점 `p`를 정면에서 겨누는 방향.
+priv fn toward(w: Shop, p: V3) -> V3 { w.to_world(p).sub(EYE).unit_or(v3(0.0, 0.0, -1.0)) }
+
+priv fn seated(seed: u32) -> Shop {
+    let w = Shop.blank()
+    w.open(seed)
+    w.blink_in = 1000.0
+    w
+}
+
+priv fn hold(mut w: Shop, p: V3, held: bool, frames: u64) {
+    for _i in 0..frames {
+        let d = toward(w, p)
+        w.advance(0.0166, EYE, d, held)
+    }
+}
+
+/// `a`에서 `b`까지 `frames` 프레임에 걸쳐 민다. 끝에서 떼지 않는다.
+priv fn push(mut w: Shop, a: V3, b: V3, frames: u64) {
+    hold(mut w, a, false, 20)
+    for i in 0..frames {
+        let p = settle(a.lerp(b, (i + 1).to_f32() / frames.to_f32()))
+        let d = toward(w, p)
+        w.advance(0.0166, EYE, d, true)
+    }
+}
+
+priv fn cheek_top() -> V3 { settle(v3(-0.42, -0.54, 0.8)) }
+
+priv fn cheek_low() -> V3 { settle(v3(-0.32, -0.86, 0.7)) }
+
+priv fn live_nicks(w: Shop) -> u64 {
+    let n: u64 = 0
+    for k in w.nicks { if k.live == 1 { n += 1 } }
+    n
+}
+
+test "every strand grows on the beard or a brow, on the skin, with a sane length" {
+    let w = seated(3)
+    for i in 0..HAIRS {
+        let h = w.hairs[i]
+        assert h.full >= 0.03 && h.full < 0.52
+        assert std.f32.abs(head_sdf(h.root)) < 0.004
+        assert std.f32.max(beard_at(h.root), brow_at(h.root)) > 0.0
+        assert std.f32.abs(h.rest.len() - 1.0) < 0.001
+    }
+    for z in 0..7u64 { assert w.total[z] > 50.0 }
+    assert w.remaining() > 0.99
+}
+
+test "a slow stroke cuts hair, fills the blade and draws no blood" {
+    let w = seated(3)
+    push(mut w, cheek_top(), cheek_low(), 70)
+    assert w.remaining() < 0.985
+    assert w.clog > 0.2
+    assert w.stuck > 0
+    assert w.nicked == 0
+}
+
+test "lifting the razor shakes the clippings off" {
+    let w = seated(3)
+    push(mut w, cheek_top(), cheek_low(), 70)
+    hold(mut w, cheek_low(), false, 2)
+    assert w.contact == 0
+    assert w.clog == 0.0 && w.stuck == 0
+    let flying: u64 = 0
+    for i in 0..PIECES { if w.pieces[i].mode == 2 { flying += 1 } }
+    assert flying > 20
+    hold(mut w, cheek_low(), false, 300)
+    let resting: u64 = 0
+    for i in 0..PIECES { if w.pieces[i].mode == 3 { resting += 1 } }
+    assert resting > 20
+}
+
+test "thick hair holds the razor back, bare skin does not" {
+    let hairy = seated(3)
+    push(mut hairy, cheek_top(), cheek_low(), 26)
+    let bare = seated(3)
+    for i in 0..HAIRS { bare.hairs[i].len = 0.0 }
+    push(mut bare, cheek_top(), cheek_low(), 26)
+    let lag_hairy = hairy.goal.sub(hairy.at).len()
+    let lag_bare = bare.goal.sub(bare.at).len()
+    assert lag_hairy > lag_bare + 0.04
+}
+
+test "one pass with the grain leaves stubble and a second pass clears it" {
+    let w = seated(3)
+    let a = cheek_top()
+    let b = cheek_low()
+    push(mut w, a, b, 80)
+    hold(mut w, b, false, 10)
+    let stubs: u64 = 0
+    for i in 0..HAIRS { if w.hairs[i].len > 0.0 && w.hairs[i].len <= STUB { stubs += 1 } }
+    assert stubs > 100
+    push(mut w, a, b, 80)
+    hold(mut w, b, false, 10)
+    let after: u64 = 0
+    for i in 0..HAIRS { if w.hairs[i].len > 0.0 && w.hairs[i].len <= STUB { after += 1 } }
+    assert after < stubs
+}
+
+test "yanking across the chin draws blood and lifts the razor" {
+    let w = seated(3)
+    push(mut w, settle(v3(-0.55, -0.55, 0.6)), settle(v3(0.55, -0.58, 0.6)), 6)
+    hold(mut w, settle(v3(0.55, -0.58, 0.6)), true, 12)
+    assert w.nicked >= 1
+    assert live_nicks(w) >= 1
+    assert w.wince > 0.0
+}
+
+test "blood runs down, falls on the cape and stains it" {
+    let w = seated(3)
+    w.at = settle(v3(0.0, -0.76, 0.9))
+    w.n = normal_at(w.at)
+    w.cut_skin(v3(1.0, 0.0, 0.0), 2.5)
+    hold(mut w, v3(0.75, -0.2, 0.4), false, 1500)
+    assert w.lost > 0.0
+    let stains: u64 = 0
+    for s in w.stains { if s.z > 0.0 { stains += 1 } }
+    assert stains >= 1
+}
+
+test "tissue stops the bleeding until the razor tears it off" {
+    let w = seated(3)
+    let p = settle(v3(0.0, -0.76, 0.9))
+    w.at = p
+    w.n = normal_at(p)
+    w.cut_skin(v3(1.0, 0.0, 0.0), 2.0)
+    let spot = w.nicks[0].p
+    hold(mut w, spot, false, 60)
+    hold(mut w, spot, true, 1)
+    assert w.held == 2 && w.contact == 0
+    assert w.nicks[0].paper > 0.0
+    let lost = w.lost
+    hold(mut w, spot, false, 60)
+    assert w.lost == lost
+    push(mut w, spot.add(v3(0.0, 0.14, 0.0)), spot.add(v3(0.0, -0.10, 0.0)), 40)
+    assert w.nicks[0].paper == 0.0
+}
+
+test "a papered nick heals" {
+    let w = seated(3)
+    w.at = settle(v3(-0.4, -0.6, 0.8))
+    w.n = normal_at(w.at)
+    w.cut_skin(v3(0.0, 1.0, 0.0), 1.0)
+    w.patch_up(0)
+    hold(mut w, v3(0.75, -0.2, 0.4), false, 620)
+    assert live_nicks(w) == 0
+}
+
+priv fn styled(lip: f32, chin: f32, left: f32, right: f32, neck: f32) -> u32 {
+    let w = seated(3)
+    let r = [lip, chin, left, right, neck]
+    for z in 0..5u64 { w.left[z] = w.total[z] * r[z] }
+    w.style()
+}
+
+test "the look gets the right name" {
+    assert styled(0.0, 0.0, 0.0, 0.0, 0.0) == 0
+    assert styled(1.0, 1.0, 1.0, 1.0, 1.0) == 1
+    assert styled(1.0, 0.0, 0.0, 0.0, 0.0) == 2
+    assert styled(1.0, 1.0, 0.0, 0.0, 0.0) == 3
+    assert styled(0.0, 1.0, 0.0, 0.0, 0.0) == 4
+    assert styled(0.0, 0.0, 1.0, 1.0, 0.5) == 5
+    assert styled(0.5, 0.5, 1.0, 0.0, 0.5) == 6
+    assert styled(0.0, 0.0, 0.0, 0.0, 1.0) == 7
+}
+
+test "growing it back restores the whole beard and clears the mess" {
+    let w = seated(3)
+    push(mut w, cheek_top(), cheek_low(), 70)
+    w.cut_skin(v3(1.0, 0.0, 0.0), 2.0)
+    w.finish()
+    w.again()
+    hold(mut w, v3(0.75, -0.2, 0.4), false, 160)
+    assert w.regrow == 0.0 && w.done == 0
+    assert w.remaining() > 0.99
+    assert w.nicked == 0 && w.lost == 0.0 && live_nicks(w) == 0
+    for i in 0..MAP_W * MAP_H { assert w.skin[i * 4 + 1] == 0 }
+}
+
+test "the brush lathers the beard without cutting it, and the razor wipes the foam away" {
+    let w = seated(3)
+    w.take(TOOL_BRUSH)
+    // 빽빽한 수염에서는 날이 커서보다 뒤처지니 획의 앞쪽을 본다.
+    let mid = settle(cheek_top().lerp(cheek_low(), 0.12))
+    push(mut w, cheek_top(), cheek_low(), 60)
+    assert w.brushing == 1 && w.contact == 0 && w.strokes == 0
+    assert w.foam_at(mid) > 0.8
+    assert w.remaining() > 0.99
+    // 입술과 눈에는 앉지 않는다.
+    for _i in 0..60 { w.dab(settle(v3(0.0, -0.60, 0.9)), 0.1) }
+    assert w.foam_at(settle(v3(0.0, -0.60, 0.9))) < 0.05
+    w.take(TOOL_RAZOR)
+    push(mut w, cheek_top(), cheek_low(), 90)
+    assert w.froth > 0.1
+    // 걷힌 자리에는 미끄러운 막만 남는다.
+    assert w.foam[cell_of(mid)] == FILM
+    assert w.remaining() < 0.99
+    w.again()
+    for i in 0..MAP_W * MAP_H { assert w.foam[i] == 0 }
+}
+
+test "the wet towel rinses foam and blood away but keeps the beard" {
+    let w = seated(3)
+    let mid = settle(cheek_top().lerp(cheek_low(), 0.5))
+    for i in 0..MAP_W * MAP_H { w.foam[i] = 255 }
+    w.smear(mid, 0.05, 0.7)
+    assert w.leftover() > 0.9
+    w.take(TOOL_TOWEL)
+    push(mut w, cheek_top(), cheek_low(), 60)
+    assert w.foam_at(mid) == 0.0
+    assert w.skin[cell_of(mid) * 4 + 1] == 0
+    assert w.remaining() > 0.99 && w.strokes == 0 && w.nicked == 0
+}
+
+/// 같은 획을 그을 때 팽팽함이 가장 높았던 값.
+priv fn tightest(foam: u8, frames: u64) -> f32 {
+    let w = seated(3)
+    for i in 0..MAP_W * MAP_H { w.foam[i] = foam }
+    let a = settle(v3(-0.45, -0.72, 0.6))
+    let b = settle(v3(0.35, -0.74, 0.6))
+    hold(mut w, a, false, 20)
+    let most: f32 = 0.0
+    for i in 0..frames {
+        let d = toward(w, settle(a.lerp(b, (i + 1).to_f32() / frames.to_f32())))
+        w.advance(0.0166, EYE, d, true)
+        most = std.f32.max(most, w.strain)
+        if w.nicked > 0 { return 9.0 }
+    }
+    most
+}
+
+test "over strokes of many speeds foam is safer than dry skin" {
+    // 거품 속에서는 날이 더 빨리 나가서 한 획만 보면 뒤집힐 수 있다. 여러 속도를 더해 견준다.
+    let dry: f32 = 0.0
+    let wet: f32 = 0.0
+    for k in 0..12u64 {
+        dry += tightest(0, 8 + k * 3)
+        wet += tightest(255, 8 + k * 3)
+    }
+    assert dry > wet * 1.1
+}
+
+test "wild input never breaks the state" {
+    for seed in 1..=6u32 {
+        let w = seated(seed)
+        let bad = 0.0f32 / w.regrow
+        for k in 0..900u64 {
+            let d = v3(w.between(-0.30, 0.30), w.between(-0.30, 0.25), -1.0)
+            if k % 97 == 0 { d.x = bad }
+            if k % 89 == 0 { d = v3(0.0, 0.0, 0.0) }
+            let held = w.unit() < 0.8
+            if k % 71 == 0 { w.take((k / 71 % 4).to_u32()) }
+            if k % 60 == 0 {
+                let y = w.between(-3.0, 3.0)
+                let p = w.between(-3.0, 3.0)
+                w.pose(y, p)
+            }
+            let dt = w.between(0.0, 0.08)
+            w.advance(dt, EYE, d, held)
+            assert std.f32.is_finite(w.at.dot(w.at) + w.head.dot(w.head) + w.handle.dot(w.handle) + w.yaw + w.pitch + w.strain)
+            assert std.f32.abs(w.yaw) < 2.0 && std.f32.abs(w.pitch) < 1.4
+            // 귀 뒤처럼 접힌 곳에서도 날이 피부를 떠나거나 파고들지 않는다.
+            assert std.f32.abs(head_sdf(w.at)) < 0.05
+        }
+        for i in 0..HAIRS { assert std.f32.is_finite(w.hairs[i].bend.dot(w.hairs[i].bend)) }
+        for d in w.drops { assert std.f32.is_finite(d.p.dot(d.p)) }
+    }
+}
+
+test "meshes are whole and point outward" {
+    let vs = Vec.with_capacity<Vert>(60000)
+    for _i in 0..60000u64 { vs.push(Vert.default()) }
+    let tris = Vec.with_capacity<u32>(360000)
+    for _i in 0..360000u64 { tris.push(0) }
+    let (nv, ni) = build(RAZOR, v3(-0.21, -0.10, -0.13), 0.0095, 45, 84, 88, mut vs, mut tris)
+    assert nv > 1000 && ni > 3000 && ni % 3 == 0
+    for i in 0..ni { assert tris[i].to_u64() < nv }
+    for i in 0..nv {
+        let v = vs[i]
+        assert std.f32.abs(v.n.len() - 1.0) < 0.01
+    }
+    // 바깥을 향하게 감긴 닫힌 면이면 부호 있는 부피가 양수다.
+    let volume: f32 = 0.0
+    for t in 0..ni / 3 {
+        let a = vs[tris[t * 3].to_u64()].p
+        let b = vs[tris[t * 3 + 1].to_u64()].p
+        let c = vs[tris[t * 3 + 2].to_u64()].p
+        volume += a.dot(b.cross(c)) / 6.0
+    }
+    assert volume > 0.001 && volume < 0.02
+}
+
+test "every sound is audible, bounded and loops without a jump" {
+    for id in 0..SOUNDS {
+        let n = frames(id, 44100)
+        let out = Vec.with_capacity<f32>(n)
+        for _i in 0..n { out.push(0.0) }
+        assert render(id, 44100, mut out) == n
+        let sum: f32 = 0.0
+        for x in out {
+            assert std.f32.is_finite(x) && std.f32.abs(x) <= 1.0
+            sum += x * x
+        }
+        assert std.f32.sqrt(sum / n.to_f32()) > 0.004
+        if id < LOOPS { assert std.f32.abs(out[0] - out[n - 1]) < 0.6 }
+    }
+}

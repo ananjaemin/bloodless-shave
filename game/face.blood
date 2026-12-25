@@ -1,0 +1,62 @@
+/// 고개의 움직임과 표정.
+namespace shave
+
+/// 고개가 도는 축. 목 가운데쯤이다.
+pub fn pivot() -> V3 { v3(0.0, -0.95, -0.12) }
+
+/// 머리 좌표의 방향을 월드로 돌린다. `pitch`가 양수면 턱을 든다.
+pub fn Shop.turn(w: Shop, d: V3) -> V3 {
+    let s = std.f32.sin(-w.pitch)
+    let c = std.f32.cos(-w.pitch)
+    let y = d.y * c - d.z * s
+    let z = d.y * s + d.z * c
+    let sy = std.f32.sin(w.yaw)
+    let cy = std.f32.cos(w.yaw)
+    v3(d.x * cy + z * sy, y, z * cy - d.x * sy)
+}
+
+pub fn Shop.unturn(w: Shop, d: V3) -> V3 {
+    let sy = std.f32.sin(w.yaw)
+    let cy = std.f32.cos(w.yaw)
+    let x = d.x * cy - d.z * sy
+    let z = d.x * sy + d.z * cy
+    let s = std.f32.sin(-w.pitch)
+    let c = std.f32.cos(-w.pitch)
+    v3(x, d.y * c + z * s, z * c - d.y * s)
+}
+
+pub fn Shop.to_world(w: Shop, p: V3) -> V3 { w.turn(p.sub(pivot())).add(pivot()) }
+
+pub fn Shop.from_world(w: Shop, p: V3) -> V3 { w.unturn(p.sub(pivot())).add(pivot()) }
+
+/// 고개를 돌려 달라고 부탁한다.
+pub fn Shop.pose(mut w: Shop, yaw: f32, pitch: f32) {
+    w.yaw_to = std.f32.clamp(yaw, -1.30, 1.30)
+    w.pitch_to = std.f32.clamp(pitch, -0.22, 0.80)
+}
+
+pub fn Shop.emote(mut w: Shop, pull: V3, dt: f32) {
+    // 면도기가 당기면 고개가 조금 딸려 온다.
+    let p = w.turn(pull)
+    w.yaw_v += ((w.yaw_to - w.yaw) * 95.0 - w.yaw_v * 16.0 + p.x * 26.0) * dt
+    w.pitch_v += ((w.pitch_to - w.pitch) * 95.0 - w.pitch_v * 16.0 + p.y * 18.0) * dt
+    w.yaw += w.yaw_v * dt
+    w.pitch += w.pitch_v * dt
+    w.wince = std.f32.max(w.wince - dt * 0.75, 0.0)
+    w.blink = std.f32.max(w.blink - dt * 6.5, 0.0)
+    w.blink_in -= dt
+    if w.blink_in <= 0.0 {
+        w.blink = 1.0
+        w.blink_in = w.between(1.8, 5.5)
+    }
+    // 눈은 면도기를 따라간다.
+    let eye = v3(0.0, 0.115, 0.66)
+    let to = w.at.mad(w.n, 0.25).sub(eye)
+    let aim = v3(std.f32.clamp(to.x * 0.9, -0.62, 0.62), std.f32.clamp(to.y * 0.62, -0.42, 0.40), 1.0)
+    // 화가 나면 면도기 대신 이쪽을 본다.
+    if w.glare > 0.0 && w.shock <= 0.35 || w.done == 1 {
+        let me = w.from_world(w.from).sub(eye).unit_or(v3(0.0, 0.0, 1.0))
+        aim = v3(std.f32.clamp(me.x, -0.62, 0.62), std.f32.clamp(me.y, -0.42, 0.40), 1.0)
+    }
+    w.look = w.look.lerp(aim, std.f32.min(dt * 9.0, 1.0))
+}

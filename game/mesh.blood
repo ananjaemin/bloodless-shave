@@ -1,0 +1,320 @@
+/// 거리 함수를 삼각형으로 바꾼다(surface nets). 정점마다 위치, 법선, 그늘, 부위 값을 담는다.
+namespace shave
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Vert { p: V3, n: V3, ao: f32, a: f32, b: f32, c: f32 }
+
+pub const HEAD: u32 = 0
+pub const RAZOR: u32 = 1
+pub const BALL: u32 = 2
+pub const BRUSH_MESH: u32 = 5
+pub const TOWEL_MESH: u32 = 6
+
+/// 면도기. 원점이 날이 닿는 곳이고 x는 날 방향, y는 피부에서 멀어지는 쪽, z는 손잡이가 눕는 쪽이다.
+priv const TILT_Y: f32 = 0.70
+priv const TILT_Z: f32 = 0.714
+
+/// 손잡이 축으로 돌린 좌표: x 날, y 손잡이 길이, z 머리 앞뒤.
+priv fn razor_space(p: V3) -> V3 {
+    let q = v3(p.x, p.y - 0.012, p.z)
+    v3(q.x, q.y * TILT_Y + q.z * TILT_Z, q.z * TILT_Y - q.y * TILT_Z)
+}
+
+priv fn slab(p: V3, half: V3, r: f32) -> f32 {
+    let x = std.f32.abs(p.x) - half.x + r
+    let y = std.f32.abs(p.y) - half.y + r
+    let z = std.f32.abs(p.z) - half.z + r
+    let out = v3(std.f32.max(x, 0.0), std.f32.max(y, 0.0), std.f32.max(z, 0.0)).len()
+    out + std.f32.min(std.f32.max(x, std.f32.max(y, z)), 0.0) - r
+}
+
+priv fn grip(q: V3) -> f32 {
+    let r = std.f32.sqrt(q.x * q.x + q.z * q.z)
+    let wide = 0.034f32 + smooth(0.10, 0.50, q.y) * 0.013 - smooth(0.60, 0.88, q.y) * 0.006
+    let d = std.f32.max(r - wide, std.f32.abs(q.y - 0.48) - 0.40)
+    // 목 부분의 고리와 끝의 둥근 추
+    let ring = v3(std.f32.max(r - 0.038, 0.0), q.y - 0.135, 0.0).len() - 0.016
+    let knob = v3(q.x, (q.y - 0.90) * 1.25, q.z).len() - 0.060
+    smin(smin(d, ring, 0.012), knob, 0.02)
+}
+
+pub fn razor_sdf(p: V3) -> f32 {
+    let q = razor_space(p)
+    // 위 덮개는 앞뒤로 휘어 있고, 아래 받침과의 틈으로 날이 나온다.
+    let bow = q.z * q.z * 3.2
+    let cap = slab(v3(q.x, q.y - bow + 0.004, q.z), v3(0.172, 0.017, 0.074), 0.012)
+    let guard = slab(v3(q.x, q.y - 0.036 - bow * 0.5, q.z), v3(0.168, 0.009, 0.070), 0.007)
+    let blade = slab(v3(q.x, q.y - 0.020 - bow, q.z), v3(0.162, 0.0045, 0.084), 0.002)
+    std.f32.min(std.f32.min(std.f32.min(cap, guard), blade), grip(q))
+}
+
+/// 거품솔. 원점이 털끝이고, 손잡이가 피부에서 비스듬히 선다.
+priv fn brush_space(p: V3) -> V3 { v3(p.x, p.y * 0.84 + p.z * 0.543, p.z * 0.84 - p.y * 0.543) }
+
+priv fn tuft(q: V3) -> f32 {
+    smin(ellipsoid(q, v3(0.0, 0.075, 0.0), v3(0.118, 0.085, 0.118)), rod(q, v3(0.0, 0.10, 0.0), v3(0.0, 0.205, 0.0), 0.088, 0.052), 0.03)
+}
+
+priv fn drum(q: V3, mid: f32, half: f32, r: f32) -> f32 {
+    std.f32.max(std.f32.sqrt(q.x * q.x + q.z * q.z) - r, std.f32.abs(q.y - mid) - half)
+}
+
+pub fn brush_sdf(p: V3) -> f32 {
+    let q = brush_space(p)
+    let ring = drum(q, 0.232, 0.018, 0.064)
+    let knob = smin(rod(q, v3(0.0, 0.275, 0.0), v3(0.0, 0.330, 0.0), 0.062, 0.040), ellipsoid(q, v3(0.0, 0.435, 0.0), v3(0.076, 0.080, 0.076)), 0.045)
+    std.f32.min(std.f32.min(tuft(q), ring), knob)
+}
+
+/// 접어서 얼굴에 감은 젖은 수건. 원점이 피부에 닿는 가운데다.
+pub fn towel_sdf(p: V3) -> f32 {
+    let sag = (p.x * p.x + p.z * p.z) * 0.95
+    let fold = std.f32.sin(p.x * 21.0 + p.z * 8.0) * 0.006 + std.f32.sin(p.z * 27.0 - p.x * 6.0) * 0.005
+    let low = slab(v3(p.x, p.y - 0.026 + sag, p.z), v3(0.185, 0.026, 0.135), 0.024)
+    let top = slab(v3(p.x + 0.012, p.y - 0.066 + sag + fold, p.z - 0.010), v3(0.172, 0.022, 0.122), 0.021)
+    smin(low, top, 0.012) * 0.86
+}
+
+priv fn field(shape: u32, p: V3) -> f32 {
+    match shape {
+        0 => head_sdf(p)
+        1 => razor_sdf(p)
+        5 => brush_sdf(p)
+        6 => towel_sdf(p)
+        _ => p.len() - 1.0
+    }
+}
+
+priv fn slope(shape: u32, p: V3, e: f32) -> V3 {
+    let a = field(shape, v3(p.x + e, p.y - e, p.z - e))
+    let b = field(shape, v3(p.x - e, p.y - e, p.z + e))
+    let c = field(shape, v3(p.x - e, p.y + e, p.z - e))
+    let d = field(shape, v3(p.x + e, p.y + e, p.z + e))
+    v3(a - b - c + d, -a - b + c + d, -a + b - c + d).unit_or(v3(0.0, 0.0, 1.0))
+}
+
+priv fn shade_of(shape: u32, p: V3, n: V3) -> f32 {
+    let near: f32 = if shape == HEAD { 0.045 } else { 0.012 }
+    let sum: f32 = 0.0
+    let gain: f32 = 1.0
+    for i in 1..=5u64 {
+        let h = near * i.to_f32()
+        sum += std.f32.max(h - field(shape, p.mad(n, h)), 0.0) * gain / near
+        gain *= 0.62
+    }
+    clamp01(1.0f32 - sum * 0.42)
+}
+
+priv fn paint(shape: u32, p: V3, n: V3) -> Vert {
+    let v = Vert { p, n, ao: shade_of(shape, p, n), a: 0.0, b: 0.0, c: 0.0 }
+    if shape == HEAD {
+        v.a = lips_at(p)
+        // 코끝, 귀, 볼에 도는 붉은 기
+        let ax = std.f32.abs(p.x)
+        let q = v3(ax, p.y, p.z)
+        let nose = 1.0f32 - smooth(0.04, 0.18, p.sub(v3(0.0, -0.22, 1.00)).len())
+        let ear = smooth(0.745, 0.81, ax)
+        let cheek = 1.0f32 - smooth(0.08, 0.28, q.sub(v3(0.42, -0.17, 0.62)).len())
+        v.b = clamp01(nose * 0.7 + ear * 0.9 + cheek * 0.45)
+        // 눈가의 그늘과 콧구멍 속
+        v.c = 1.0f32 - smooth(0.13, 0.27, q.sub(eye_at().add(v3(-0.03, 0.02, 0.13))).len())
+        v.ao = (v.ao * 0.78 + 0.22) * mix(0.10, 1.0, smooth(0.026, 0.046, q.sub(v3(0.066, -0.302, 0.868)).len()))
+    }
+    if shape == BRUSH_MESH {
+        // a 부위(0 털, 1 고리, 2 손잡이), b 털끝에서의 높이, c 둘레 각도
+        let q = brush_space(p)
+        v.a = if q.y > 0.2515 { 2.0 } else if q.y > 0.2125 { 1.0 } else { 0.0 }
+        v.b = q.y
+        v.c = std.f32.atan2(q.x, q.z)
+    }
+    if shape == RAZOR {
+        let q = razor_space(p)
+        let r = std.f32.sqrt(q.x * q.x + q.z * q.z)
+        v.a = if q.y > 0.165 && q.y < 0.835 && r < 0.07 { 1.0 } else { 0.0 }
+        v.b = if std.f32.abs(q.z) > 0.0755 && q.y < 0.08 { 1.0 } else { 0.0 }
+    }
+    v
+}
+
+/// `lo`에서 시작하는 `nx * ny * nz` 칸을 훑는다. (정점 수, 색인 수)를 돌려준다. 버퍼가 모자라면 (0, 0).
+pub fn build(shape: u32, lo: V3, cell: f32, nx: u64, ny: u64, nz: u64, mut vs: [Vert], mut tris: [u32]) -> (u64, u64) {
+    let total = nx * ny * nz
+    let grid = Vec.with_capacity<f32>(total)
+    for _i in 0..total { grid.push(1.0) }
+    // 표면에서 먼 4칸 묶음은 건너뛴다.
+    let reach = cell * 6.5
+    for bz in 0..(nz + 3) / 4 {
+        for by in 0..(ny + 3) / 4 {
+            for bx in 0..(nx + 3) / 4 {
+                let mid = v3((bx * 4).to_f32() + 1.5, (by * 4).to_f32() + 1.5, (bz * 4).to_f32() + 1.5)
+                let d = field(shape, lo.mad(mid, cell))
+                let skip = std.f32.abs(d) > reach
+                for z in bz * 4..std.num.min(bz * 4 + 4, nz) {
+                    for y in by * 4..std.num.min(by * 4 + 4, ny) {
+                        for x in bx * 4..std.num.min(bx * 4 + 4, nx) {
+                            let at = (z * ny + y) * nx + x
+                            grid[at] = if skip { d } else { field(shape, lo.mad(v3(x.to_f32(), y.to_f32(), z.to_f32()), cell)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let ids = Vec.with_capacity<u32>(total)
+    for _i in 0..total { ids.push(0) }
+    let nv: u64 = 0
+    let ni: u64 = 0
+    for z in 0..nz - 1 {
+        for y in 0..ny - 1 {
+            for x in 0..nx - 1 {
+                let at = (z * ny + y) * nx + x
+                let inside: u32 = 0
+                let c = [0.0f32; 8]
+                for k in 0..8u64 {
+                    let v = grid[at + (k & 1) + ((k >> 1) & 1) * nx + (k >> 2) * nx * ny]
+                    c[k] = v
+                    if v < 0.0 { inside += 1 }
+                }
+                if inside == 0 || inside == 8 { continue }
+                // 부호가 바뀌는 모서리들의 평균점
+                let sum = v3(0.0, 0.0, 0.0)
+                let hits: f32 = 0.0
+                for k in 0..8u64 {
+                    for axis in 0..3u64 {
+                        let bit = 1u64 << axis
+                        if (k & bit) != 0 { continue }
+                        let a = c[k]
+                        let b = c[k | bit]
+                        if (a < 0.0) == (b < 0.0) { continue }
+                        let t = a / (a - b)
+                        let q = v3((k & 1).to_f32(), ((k >> 1) & 1).to_f32(), (k >> 2).to_f32())
+                        let step = v3(if axis == 0 { t } else { 0.0 }, if axis == 1 { t } else { 0.0 }, if axis == 2 { t } else { 0.0 })
+                        sum = sum.add(q).add(step)
+                        hits += 1.0
+                    }
+                }
+                let base = v3(x.to_f32(), y.to_f32(), z.to_f32()).mad(sum, 1.0f32 / hits)
+                let p = lo.mad(base, cell)
+                let e = cell * 0.25
+                for _i in 0..2 { p = p.mad(slope(shape, p, e), -std.f32.clamp(field(shape, p), -cell * 0.22, cell * 0.22)) }
+                if nv >= vs.len() { return (0, 0) }
+                vs[nv] = paint(shape, p, slope(shape, p, e))
+                ids[at] = nv.to_u32()
+                nv += 1
+            }
+        }
+    }
+    let step = [1u64, nx, nx * ny]
+    for z in 1..nz - 1 {
+        for y in 1..ny - 1 {
+            for x in 1..nx - 1 {
+                let at = (z * ny + y) * nx + x
+                let here = grid[at] < 0.0
+                for axis in 0..3u64 {
+                    if (grid[at + step[axis]] < 0.0) == here { continue }
+                    let u = step[(axis + 1) % 3]
+                    let v = step[(axis + 2) % 3]
+                    let a = ids[at]
+                    let b = ids[at - u]
+                    let c = ids[at - u - v]
+                    let d = ids[at - v]
+                    if ni + 6 > tris.len() { return (0, 0) }
+                    let q = if here { [a, b, c, a, c, d] } else { [a, c, b, a, d, c] }
+                    for k in 0..6u64 { tris[ni + k] = q[k] }
+                    ni += 6
+                }
+            }
+        }
+    }
+    (nv, ni)
+}
+
+/// 가운 위로 나온 재킷 깃. `s`는 뒤에서 앞으로 감기는 각도, `t`는 안쪽 밑(0)에서 꼭대기를 넘어 바깥 끝(1)까지다.
+priv fn collar_at(s: f32, t: f32) -> V3 {
+    let front = smooth(1.3, 2.55, std.f32.abs(s))
+    let top = mix(-1.12, -1.50, front) - smooth(0.6, 1.5, std.f32.abs(s)) * 0.05
+    let rise = smooth(0.0, 0.42, t)
+    let fall = smooth(0.46, 1.0, t)
+    let y = mix(-1.62, top, rise) - fall * mix(0.25, 0.36, front) + std.f32.sin(clamp01((t - 0.36) / 0.20) * std.f32.PI) * 0.018
+    let r = 0.585f32 + smooth(0.38, 0.56, t) * 0.050 + fall * mix(0.10, 0.17, front) + front * 0.03
+    v3(std.f32.sin(s) * r, y, -std.f32.cos(s) * r * 0.98 - 0.29)
+}
+
+pub const COLLAR_AROUND: u64 = 96
+pub const COLLAR_UP: u64 = 24
+
+priv fn collar(mut vs: [Vert], mut tris: [u32], nv0: u64, ni0: u64) -> (u64, u64) {
+    let nv = nv0
+    let ni = ni0
+    if vs.len() < nv + COLLAR_AROUND * COLLAR_UP || tris.len() < ni + (COLLAR_AROUND - 1) * (COLLAR_UP - 1) * 6 { return (nv, ni) }
+    let e: f32 = 0.004
+    for j in 0..COLLAR_UP {
+        let t = j.to_f32() / (COLLAR_UP - 1).to_f32()
+        for i in 0..COLLAR_AROUND {
+            let s = (i.to_f32() / (COLLAR_AROUND - 1).to_f32() - 0.5) * 5.1
+            let u = collar_at(s + e, t).sub(collar_at(s - e, t))
+            let v = collar_at(s, t + e).sub(collar_at(s, t - e))
+            let n = v.cross(u).unit_or(v3(0.0, 1.0, 0.0))
+            vs[nv] = Vert { p: collar_at(s, t), n, ao: smooth(0.0, 0.45, t) * 0.75 + 0.25, a: s, b: t, c: 1.0 }
+            nv += 1
+        }
+    }
+    for j in 0..COLLAR_UP - 1 {
+        for i in 0..COLLAR_AROUND - 1 {
+            let a = (nv0 + j * COLLAR_AROUND + i).to_u32()
+            let c = a + COLLAR_AROUND.to_u32()
+            let q = [a, a + 1, c, a + 1, c + 1, c]
+            for k in 0..6u64 { tris[ni + k] = q[k] }
+            ni += 6
+        }
+    }
+    (nv, ni)
+}
+
+/// 이발 가운의 높이. 떨어진 털과 피가 여기에 쌓인다.
+pub fn cape_y(x: f32, z: f32) -> f32 {
+    let a = std.f32.atan2(x, z + 0.18)
+    let u = x / 1.55
+    let v = (z + 0.18) / 0.98
+    let r = std.f32.sqrt(u * u + v * v)
+    let fold = std.f32.sin(a * 9.0 + std.f32.sin(a * 4.0) * 1.3) * 0.030 * smooth(0.35, 1.0, r)
+    let neck = 1.0f32 - smooth(0.24, 0.46, r)
+    -1.47f32 - r * r * 0.34 - smooth(0.95, 1.8, r) * 1.6 + neck * 0.13 + fold
+}
+
+pub const CAPE_AROUND: u64 = 160
+pub const CAPE_OUT: u64 = 44
+
+pub fn cape(mut vs: [Vert], mut tris: [u32]) -> (u64, u64) {
+    let nv: u64 = 0
+    let ni: u64 = 0
+    if vs.len() < (CAPE_AROUND + 1) * CAPE_OUT || tris.len() < CAPE_AROUND * (CAPE_OUT - 1) * 6 { return (0, 0) }
+    for j in 0..CAPE_OUT {
+        let t = j.to_f32() / (CAPE_OUT - 1).to_f32()
+        let r = 0.20f32 + t * t * 1.0 + t * 0.7
+        for i in 0..CAPE_AROUND + 1 {
+            let a = i.to_f32() / CAPE_AROUND.to_f32() * std.f32.TAU
+            let x = std.f32.sin(a) * r * 1.55
+            let z = std.f32.cos(a) * r * 0.98 - 0.18
+            let e: f32 = 0.01
+            let n = v3(cape_y(x - e, z) - cape_y(x + e, z), e * 2.0, cape_y(x, z - e) - cape_y(x, z + e)).unit_or(v3(0.0, 1.0, 0.0))
+            let ao = smooth(0.22, 0.62, r) * 0.65 + 0.35
+            vs[nv] = Vert { p: v3(x, cape_y(x, z), z), n, ao, a: a, b: r, c: 0.0 }
+            nv += 1
+        }
+    }
+    let w = CAPE_AROUND + 1
+    for j in 0..CAPE_OUT - 1 {
+        for i in 0..CAPE_AROUND {
+            let a = (j * w + i).to_u32()
+            let b = a + 1
+            let c = a + w.to_u32()
+            let d = c + 1
+            let q = [a, c, b, b, c, d]
+            for k in 0..6u64 { tris[ni + k] = q[k] }
+            ni += 6
+        }
+    }
+    collar(mut vs, mut tris, nv, ni)
+}

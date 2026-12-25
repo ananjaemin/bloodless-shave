@@ -1,0 +1,151 @@
+/// 효과음 합성. 앞의 세 개는 끊김 없이 도는 소리이고 나머지는 한 번 나는 소리다.
+namespace shave
+
+pub const SOUNDS: u32 = 13
+/// 0 수염 써는 소리, 1 맨살 미끄러지는 소리, 2 팽팽하게 당겨지는 소리
+pub const LOOPS: u32 = 3
+
+priv fn seconds(id: u32) -> f32 {
+    match id {
+        0 => 1.60
+        1 => 2.20
+        2 => 1.00
+        3 => 0.12
+        4 => 0.42
+        5 => 0.50
+        6 => 0.22
+        7 => 0.34
+        8 => 0.40
+        9 => 1.90
+        10 => 1.70
+        11 => 0.30
+        12 => 0.55
+        _ => 0.0
+    }
+}
+
+pub fn frames(id: u32, rate: u32) -> u64 { (seconds(id) * rate.to_f32()).to_u64() }
+
+@inline
+priv fn wave(hz: f32, t: f32) -> f32 { std.f32.sin(std.f32.TAU * std.f32.fract(hz * t)) }
+
+@inline
+priv fn decay(t: f32, rate: f32) -> f32 { std.f32.exp(-rate * t) }
+
+@inline
+priv fn after(t: f32, at: f32) -> f32 { std.f32.max(t - at, 0.0) }
+
+@inline
+priv fn gate(t: f32, at: f32) -> f32 { if t >= at { 1.0 } else { 0.0 } }
+
+priv fn bell(hz: f32, t: f32, rate: f32) -> f32 {
+    wave(hz, t) * decay(t, rate) + wave(hz * 2.76, t) * decay(t, rate * 2.0) * 0.35 + wave(hz * 5.4, t) * decay(t, rate * 3.5) * 0.15
+}
+
+/// `n` 흰 잡음, `low` 저역 잡음, `band` 중역 잡음.
+priv fn once(id: u32, t: f32, n: f32, low: f32, band: f32) -> f32 {
+    match id {
+        // 날이 피부에 닿는 톡
+        3 => (wave(2350.0, t) * 0.3 + wave(910.0, t) * 0.4) * decay(t, 70.0) + band * decay(t, 60.0) * 0.5
+        // 날 털기: 두 번 톡톡 치고 털이 떨어진다
+        4 => (bell(1480.0, t, 34.0) + bell(1390.0, after(t, 0.10), 30.0) * gate(t, 0.10)) * 0.30
+            + band * (decay(t, 26.0) + decay(after(t, 0.10), 14.0) * gate(t, 0.10) * 0.7) * 0.40
+        // 베임: 쉭 하고 스친 뒤 낮게 욱신거린다
+        5 => (n - low) * std.f32.min(t * 90.0, 1.0) * decay(t, 24.0) * 0.75 + wave(3100.0f32 - t * 2600.0, t) * decay(t, 20.0) * 0.18
+            + std.f32.sin(std.f32.TAU * (72.0f32 * t)) * decay(after(t, 0.03), 9.0) * gate(t, 0.03) * 0.75
+        // 휴지 붙이기
+        6 => band * (decay(t, 40.0) + decay(after(t, 0.05), 28.0) * gate(t, 0.05)) * 0.7 + wave(170.0, t) * decay(t, 34.0) * 0.5
+        // 가운에 떨어지는 핏방울
+        7 => std.f32.sin(std.f32.TAU * std.f32.fract(520.0f32 * t + 1500.0 * t * t)) * decay(t, 24.0) * 0.35 + low * decay(t, 40.0) * 0.4
+        // 휴지가 뜯김
+        8 => band * std.f32.min(t * 14.0, 1.0) * decay(after(t, 0.07), 18.0) * (wave(74.0, t) * 0.4 + 0.6) * 0.9
+        // 면도 끝: 이발소 문종
+        9 => (bell(1318.5, t, 2.6) + bell(1760.0, after(t, 0.13), 2.3) * gate(t, 0.13) + bell(2093.0, after(t, 0.30), 2.0) * gate(t, 0.30) * 0.8) * 0.20
+        // 수염이 다시 자라는 소리: 올라가는 부스럭
+        10 => band * std.f32.sin(std.f32.PI * std.f32.min(t / 1.6, 1.0)) * (wave(18.0f32 + t * 16.0, t) * 0.5 + 0.5) * 0.55
+            + std.f32.sin(std.f32.TAU * (90.0f32 * t + 75.0 * t * t)) * std.f32.sin(std.f32.PI * std.f32.min(t / 1.6, 1.0)) * 0.16
+        // 단추
+        11 => (wave(620.0, t) + wave(930.0, t) * 0.5) * decay(t, 32.0) * 0.28
+        // 헉: 잡음을 목소리 높이 세 군데에 실어, 들이켜며 살짝 올라가는 숨을 만든다
+        12 => {
+            let rise = 1.0f32 + t * 0.55
+            let voice = wave(820.0f32 * rise, t) + wave(1380.0f32 * rise, t) * 0.75 + wave(2650.0f32 * rise, t) * 0.40
+            let breath = std.f32.min(t * 11.0, 1.0) * smooth(0.50, 0.26, t)
+            (low * voice * 0.85 + band * 0.16) * breath
+        }
+        _ => 0.0
+    }
+}
+
+@overflow(wrap)
+priv fn rand(mut s: u32) -> f32 {
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    (s >> 8).to_f32() / 8388608.0 - 1.0
+}
+
+/// 채운 표본 수를 돌려준다. 버퍼가 모자라거나 없는 번호면 0.
+@overflow(wrap)
+pub fn render(id: u32, rate: u32, mut out: [f32]) -> u64 {
+    let count = frames(id, rate)
+    if count == 0 || out.len() < count || rate < 8000 { return 0 }
+    let s: u32 = id * 7919 + 2463534242
+    let fr = rate.to_f32()
+    if id >= LOOPS {
+        let low: f32 = 0.0
+        let mid: f32 = 0.0
+        let fade = fr * 0.004
+        for i in 0..count {
+            let n = rand(mut s)
+            low += (n - low) * 0.06
+            mid += (n - mid) * 0.42
+            let edge = std.f32.min(std.f32.min(i.to_f32() / (fade * 0.2), (count - i - 1).to_f32() / fade), 1.0)
+            out[i] = std.f32.clamp(once(id, i.to_f32() / fr, n, low * 2.4, (mid - low) * 1.3) * edge, -1.0, 1.0)
+        }
+        return count
+    }
+    for i in 0..count { out[i] = 0.0 }
+    if id == 0 {
+        // 가닥이 하나씩 끊기는 짧은 알갱이 수백 개. 끝을 넘으면 앞으로 돌아와 이음매가 없다.
+        let grains = (seconds(0) * 420.0).to_u64()
+        for _g in 0..grains {
+            let at = ((rand(mut s) * 0.5 + 0.5) * count.to_f32()).to_u64()
+            let hz = 1500.0f32 + (rand(mut s) * 0.5 + 0.5) * 3900.0
+            let u = rand(mut s) * 0.5 + 0.5
+            let gain = u * u * u * 0.62 + 0.05
+            let rot = 420.0f32 + (rand(mut s) * 0.5 + 0.5) * 900.0
+            let len = (fr * 0.011).to_u64()
+            for k in 0..len {
+                let t = k.to_f32() / fr
+                let v = (wave(hz, t) * 0.55 + rand(mut s) * 0.65) * decay(t, rot) * gain
+                let j = (at + k) % count
+                out[j] = out[j] + v
+            }
+        }
+    } else {
+        // 앞뒤를 겹쳐 이음매를 없앤 잡음
+        let warm = (fr * 0.08).to_u64()
+        let low: f32 = 0.0
+        let mid: f32 = 0.0
+        for i in 0..count + warm {
+            let n = rand(mut s)
+            low += (n - low) * 0.10
+            mid += (n - mid) * 0.35
+            let t = i.to_f32() / fr
+            let v = if id == 1 { (mid - low) * 0.55 } else {
+                // 가죽이 당겨지듯 불규칙하게 삐걱댄다.
+                let saw = std.f32.fract(86.0f32 * t) * 2.0 - 1.0
+                (std.f32.tanh(saw * 1.6) * 0.30 + (mid - low) * 0.5) * (wave(23.0, t) * 0.35 + 0.65) * 0.8
+            }
+            if i < count {
+                out[i] = v * std.f32.min(i.to_f32() / warm.to_f32(), 1.0)
+            } else {
+                let k = i - count
+                out[k] = out[k] + v * (1.0f32 - k.to_f32() / warm.to_f32())
+            }
+        }
+    }
+    for i in 0..count { out[i] = std.f32.clamp(out[i], -1.0, 1.0) }
+    count
+}

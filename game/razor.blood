@@ -1,0 +1,186 @@
+/// 면도기와 손맛. 커서가 면도기를 끌고, 수염이 버티는 만큼 면도기가 뒤처진다.
+namespace shave
+
+/// 베이기 직전까지 버티는 정도가 1이다.
+pub const LIMIT: f32 = 1.0
+/// 같은 손놀림의 위험 배율. 맨살은 뻑뻑하고, 거품 위에서는 미끄러진다.
+pub const DRY: f32 = 1.10
+pub const WET: f32 = 0.84
+
+/// 피부가 밀린 만큼 옮긴, 날이 실제로 놓인 자리(머리 좌표).
+pub fn Shop.blade_at(w: Shop) -> V3 { w.at.add(w.tug).mad(w.n, w.lift).add(v3(0.0, w.brow_shift(w.at), 0.0)) }
+
+/// 휴지를 붙일 수 있는 베인 자리의 번호. 없으면 NICKS.
+pub fn Shop.nick_near(w: Shop, p: V3) -> u64 {
+    let best = NICKS
+    let near: f32 = 0.12
+    for i in 0..NICKS {
+        let k = w.nicks[i]
+        if k.live == 0 || k.paper > 0.0 { continue }
+        let d = k.p.sub(p).len()
+        if d < near {
+            near = d
+            best = i
+        }
+    }
+    best
+}
+
+/// 떠 있을 때의 높이. 긴 수염 위에서는 털끝 위에 뜬다.
+priv fn Shop.above(w: Shop, p: V3) -> f32 {
+    if w.shaggy(p) { 0.20 } else { 0.11 }
+}
+
+priv fn Shop.touch(mut w: Shop) {
+    w.contact = 1
+    w.at = w.goal
+    w.n = normal_at(w.at)
+    w.head = w.handle.flat(w.n).unit_or(v3(1.0, 0.0, 0.0).flat(w.n).unit_or(v3(0.0, 1.0, 0.0)))
+    w.travel = 0.0
+    w.strain = 0.0
+    w.dash = 0.0
+    w.speed = 0.0
+    w.strokes += 1
+    w.slick = slip(w.foam[cell_of(w.at)])
+    w.next_stroke()
+    w.emit(EV_TOUCH, 0.0, 0.0, w.at)
+}
+
+priv fn Shop.next_stroke(mut w: Shop) { w.stroke = w.stroke % 60000 + 1 }
+
+pub fn Shop.lift_off(mut w: Shop) {
+    if w.contact == 0 { return }
+    w.contact = 0
+    w.emit(EV_LIFT, std.f32.min(w.clog, 1.0), 0.0, w.at)
+    w.shake_off()
+    w.speed = 0.0
+    w.load = 0.0
+}
+
+/// 버튼을 누르거나 뗀 순간.
+pub fn Shop.press(mut w: Shop, held: bool) {
+    let was = w.held != 0
+    if held && !was && w.done == 0 && w.regrow <= 0.0 {
+        let i = w.nick_near(w.goal)
+        if i < NICKS && w.gap < 0.02 {
+            w.patch_up(i)
+            w.held = 2
+            return
+        }
+        w.held = 1
+        if w.gap < 0.08 && w.tool == TOOL_RAZOR { w.touch() }
+        return
+    }
+    if !held {
+        w.held = 0
+        w.lift_off()
+    }
+}
+
+/// `a`를 법선 `n` 둘레로 `b` 쪽으로 최대 `most` 라디안 돌린다.
+priv fn swing(a: V3, b: V3, n: V3, most: f32) -> V3 {
+    let from = a.flat(n).unit_or(b)
+    let side = n.cross(from)
+    let angle = std.f32.atan2(b.dot(side), b.dot(from))
+    let t = std.f32.clamp(angle, -most, most)
+    from.mul(std.f32.cos(t)).mad(side, std.f32.sin(t))
+}
+
+/// 손맛 계산 한 번. `dt`는 1/120초 이하다.
+pub fn Shop.drag(mut w: Shop, dt: f32) -> V3 {
+    if w.tool != TOOL_RAZOR { return w.rub(dt) }
+    let still = v3(0.0, 0.0, 0.0)
+    if w.held == 1 && w.contact == 0 && w.gap < 0.03 && w.lift > 0.07 && w.wince < 0.55 { w.touch() }
+    if w.contact == 1 && w.gap > 0.14 { w.lift_off() }
+    if w.contact == 0 {
+        // 떠 있을 때는 커서를 따라다니고 손잡이는 오른쪽 아래로 눕는다.
+        let k = std.f32.min(dt * 26.0, 1.0)
+        w.at = settle(w.at.lerp(w.goal, k))
+        w.n = normal_at(w.at)
+        let rest = w.unturn(v3(0.42, -0.88, 0.22)).flat(w.n).unit_or(w.head)
+        w.head = w.head.lerp(rest, std.f32.min(dt * 10.0, 1.0)).flat(w.n).unit_or(rest)
+        w.handle = w.head
+        w.lift += (w.above(w.at) - w.lift) * std.f32.min(dt * 16.0, 1.0)
+        w.tug = w.tug.mul(std.f32.exp(-dt * 16.0))
+        w.strain = std.f32.max(w.strain - dt * 4.0, 0.0)
+        w.froth = std.f32.max(w.froth - dt * 6.0, 0.0)
+        w.sense *= std.f32.exp(-dt * 14.0)
+        w.cuts *= std.f32.exp(-dt * 12.0)
+        let _ = w.sway(still, dt)
+        return still
+    }
+    let bed = std.f32.min(w.load, 1.0) * 0.030
+    w.lift = bed + (w.lift - bed) * std.f32.exp(-dt * 40.0)
+    let to = w.goal.sub(w.at)
+    let pull = to.len()
+    let dir = to.flat(w.n).unit_or(w.head)
+    let ahead = w.sway(dir, dt)
+    w.load += (std.f32.min(ahead, 1.3) - w.load) * std.f32.min(dt * 30.0, 1.0)
+    let counter = std.f32.max(-dir.dot(grain_at(w.at, w.n)), 0.0)
+
+    // 날을 진행 방향에 맞춘다. 막 댔을 때는 바로 돌고, 미는 중에는 천천히 돈다.
+    let rest = w.unturn(v3(0.42, -0.88, 0.22))
+    let lean = if w.travel < 0.06 && std.f32.abs(dir.dot(rest)) > 0.15 { dir.dot(rest) } else { dir.dot(w.head) }
+    let side: f32 = if lean < 0.0 { -1.0 } else { 1.0 }
+    if pull > 0.012 {
+        let rate: f32 = if w.travel < 0.06 { 26.0 } else { 7.0 }
+        w.head = w.head.lerp(dir.mul(side), std.f32.min(dt * rate, 1.0)).flat(w.n).unit_or(w.head)
+    }
+
+    // 양날 면도기라 어느 쪽으로 밀어도 깎인다. 손잡이가 위로 서면 손목을 돌려 아래로 내린다.
+    if w.head.dot(rest) < -0.35 { w.head = w.head.mul(-1.0) }
+    w.handle = swing(w.handle, w.head, w.n, dt * 16.0)
+
+    // 커서와의 거리가 곧 미는 힘이다. 수염이 버티는 만큼은 움직이지 않는다.
+    let hold = 0.012f32 + w.load * mix(0.125, 0.112, w.slick) * (counter * 0.55 + 1.0) * (w.clog * w.clog * 0.85 + 1.0)
+    let want = std.f32.clamp((pull - hold) * 15.0, 0.0, 3.6)
+    w.speed += (want - w.speed) * std.f32.min(dt * 34.0, 1.0)
+    let moved = std.f32.min(w.speed * dt, pull)
+
+    // 위험: 수염에 걸린 채 확 당기기, 손을 홱 놀리거나 꺾인 곳을 빠르게 지나기, 날을 옆으로 긋기.
+    let thin = thin_at(w.at)
+    let bone = std.f32.max(edge_at(w.at), thin * 0.75)
+    let yank = std.f32.max(pull - hold - w.hand * 0.25, 0.0) * 4.2 * std.f32.min(w.load * 1.6 + 0.12 + thin * 0.50, 1.0)
+    let rush = std.f32.max(std.f32.max(w.speed, w.dash * 0.60) / (mix(2.9, 1.45, bone) * w.hand) - 1.0, 0.0) * 1.4
+    let axis = w.n.cross(w.head)
+    let slice = if w.travel > 0.10 { std.f32.abs(dir.dot(axis)) * w.speed * 0.8 } else { 0.0f32 }
+    let force = std.f32.min(yank + rush + slice, 3.0)
+    let risk = (yank + rush + slice) * mix(DRY, WET, w.slick)
+
+    w.strain = tighten(w.strain, risk, dt)
+    if moved > 0.00001 { w.slide(dir, moved) }
+    w.stretch(dir, pull, dt)
+    if w.strain >= LIMIT {
+        w.cut_skin(axis, force)
+        return still
+    }
+    dir.mul(std.f32.min(pull, 0.5) * (w.load + 0.15))
+}
+
+/// 팽팽함은 위험을 빠르게 쫓아 오르고, 천천히 풀린다.
+priv fn tighten(strain: f32, risk: f32, dt: f32) -> f32 {
+    if risk > strain { strain + (risk - strain) * std.f32.min(dt * 15.0, 1.0) } else { std.f32.max(strain - dt * 2.6, risk) }
+}
+
+/// 날을 `moved`만큼 밀고, 지나간 자리의 털을 자른다.
+priv fn Shop.slide(mut w: Shop, dir: V3, moved: f32) {
+    let flipped = w.travel > 0.02 && dir.dot(w.tug) < -0.0005
+    if flipped {
+        w.next_stroke()
+        w.tug = w.tug.mul(0.2)
+    }
+    w.at = settle(w.at.mad(dir, moved))
+    w.n = normal_at(w.at)
+    w.head = w.head.flat(w.n).unit_or(w.head)
+    w.travel += moved
+    w.front = if dir.dot(w.handle) < 0.0 { -1.0 } else { 1.0 }
+    w.mow(dir, moved)
+}
+
+/// 피부가 날에 딸려 밀린다.
+priv fn Shop.stretch(mut w: Shop, dir: V3, pull: f32, dt: f32) {
+    w.sense += (w.speed - w.sense) * std.f32.min(dt * 24.0, 1.0)
+    w.cuts *= std.f32.exp(-dt * 12.0)
+    let drag = std.f32.min(pull * 0.20, 0.020f32 + w.load * 0.035 + w.strain * 0.022)
+    w.tug = w.tug.lerp(dir.mul(drag), std.f32.min(dt * 22.0, 1.0))
+}

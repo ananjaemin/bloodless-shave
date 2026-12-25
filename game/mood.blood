@@ -1,0 +1,187 @@
+/// 표정. 상황마다 얼굴 근육 열한 개의 목표를 정하고, 근육은 목표를 부드럽게 따라간다.
+namespace shave
+
+pub const MUSCLES: u64 = 12
+/// 왼쪽 눈썹, 오른쪽 눈썹(위가 1), 미간 찌푸림, 눈썹 안쪽 들림.
+pub const BROW_LEFT: u64 = 0
+pub const BROW_RIGHT: u64 = 1
+pub const KNIT: u64 = 2
+pub const SAD: u64 = 3
+/// 눈꺼풀(크게 뜨면 1, 감으면 -1), 아랫꺼풀 조임.
+pub const LID_LEFT: u64 = 4
+pub const LID_RIGHT: u64 = 5
+pub const SQUINT: u64 = 6
+/// 입꼬리, 벌린 입, 악문 이, 눈동자 크기.
+pub const SMILE: u64 = 7
+pub const OPEN: u64 = 8
+pub const GRIT: u64 = 9
+pub const IRIS: u64 = 10
+
+/// 눈썹이 움직인 만큼 피부가 위로 밀린 양. `web/shaders.js`의 emote와 같은 식이다.
+pub fn Shop.brow_shift(w: Shop, p: V3) -> f32 {
+    if p.z < 0.15 { return 0.0 }
+    let u = (p.y - 0.30) / 0.125
+    let side = if p.x < 0.0 { w.mood[BROW_LEFT] } else { w.mood[BROW_RIGHT] }
+    side * 0.070 * std.f32.exp(-u * u) * smooth(0.0, 0.10, std.f32.abs(p.x)) * smooth(0.15, 0.40, p.z)
+}
+
+/// 남은 눈썹의 비율.
+priv fn Shop.brow_left(w: Shop, zone: u32) -> f32 { w.left[zone.to_u64()] / std.f32.max(w.total[zone.to_u64()], 1.0) }
+
+/// 눈썹이 반 넘게 사라진 순간을 알아챈다.
+priv fn Shop.notice(mut w: Shop) {
+    if w.regrow > 0.0 || w.time < 0.5 { return }
+    for k in 0..2u64 {
+        let zone: u32 = if k == 0 { BROW_L } else { BROW_R }
+        let gone = w.brow_left(zone) < 0.55
+        if gone && w.missed[k] == 0 {
+            w.shock = 1.25
+            w.glare = 3.4
+            w.yaw_v += if k == 0 { 1.6 } else { -1.6 }
+            w.emit(EV_BROW, k.to_f32(), 0.0, v3(if k == 0 { -0.33 } else { 0.33 }, 0.31, 0.62))
+        }
+        w.missed[k] = if gone { 1 } else { 0 }
+    }
+}
+
+pub fn Shop.feel(mut w: Shop, dt: f32) {
+    w.notice()
+    w.shock = std.f32.max(w.shock - dt, 0.0)
+    if w.shock <= 0.0 && w.wince < 0.25 { w.glare = std.f32.max(w.glare - dt, 0.0) }
+    let t = [0.0f32; 12]
+    let razor = w.tool == TOOL_RAZOR && w.done == 0 && w.gap < 0.10
+    let on = w.contact == 1
+
+    // 솔과 수건은 기분이 좋다.
+    let rubbed = w.brushing == 1
+    w.bliss += ((if rubbed { 1.0f32 } else { 0.0f32 }) - w.bliss) * std.f32.min(dt * (if rubbed { 1.6 } else { 0.9 }), 1.0)
+    let b = w.bliss
+    t[SMILE] += b * 0.85
+    t[LID_LEFT] -= b * 0.95
+    t[LID_RIGHT] -= b * 0.95
+    t[BROW_LEFT] += b * 0.35
+    t[BROW_RIGHT] += b * 0.35
+    t[SAD] += b * 0.30
+
+    // 팽팽해지면 겁을 먹는다.
+    let fear = smooth(0.22, 0.80, w.strain) * (if on { 1.0f32 } else { 0.4f32 })
+    t[BROW_LEFT] += fear * 0.45
+    t[BROW_RIGHT] += fear * 0.45
+    t[SAD] += fear * 0.90
+    t[LID_LEFT] += fear * 0.60
+    t[LID_RIGHT] += fear * 0.60
+    t[SMILE] -= fear * 0.55
+    t[GRIT] += fear * 0.45
+    t[IRIS] -= fear * 0.35
+
+    // 날이 눈썹에 다가오면 그쪽 눈썹이 도망가고 반대쪽은 노려본다.
+    let q = v3(std.f32.abs(w.at.x), w.at.y, w.at.z)
+    let close = smooth(0.40, 0.17, q.sub(v3(0.33, 0.31, 0.60)).len())
+    let left = w.at.x < 0.0
+    let there = w.brow_left(if left { BROW_L } else { BROW_R })
+    if razor && there > 0.25 {
+        let near = if left { BROW_LEFT } else { BROW_RIGHT }
+        let far = if left { BROW_RIGHT } else { BROW_LEFT }
+        let shake = std.f32.sin(w.time * 41.0) * 0.07 * close
+        t[near] += close * 1.15 + shake
+        t[far] -= close * 0.55
+        t[KNIT] += close * 0.25
+        t[if left { LID_LEFT } else { LID_RIGHT }] += close * 0.85
+        t[if left { LID_RIGHT } else { LID_LEFT }] -= close * 0.12
+        t[SMILE] -= close * 0.55
+        t[IRIS] -= close * 0.25
+        if on {
+            t[GRIT] += close * 0.55
+            // 고개를 잘게 젓는다.
+            w.yaw_v += std.f32.sin(w.time * 26.0) * close * 5.0 * dt
+        }
+    }
+
+    // 털도 없는 머리를 밀면 한쪽 눈썹을 올리고 올려다본다.
+    let doubt = if razor && w.at.y > 0.44 { smooth(0.44, 0.60, w.at.y) * (if on { 1.0f32 } else { 0.55f32 }) } else { 0.0f32 }
+    t[BROW_RIGHT] += doubt * 0.95
+    t[BROW_LEFT] -= doubt * 0.45
+    t[LID_LEFT] -= doubt * 0.18
+    t[LID_RIGHT] += doubt * 0.25
+    t[SMILE] -= doubt * 0.35
+
+    // 헉, 그리고 노려보기
+    let gasp = smooth(0.0, 0.25, w.shock)
+    let angry = smooth(0.0, 0.5, w.glare) * (1.0f32 - gasp) * (1.0f32 - smooth(0.15, 0.4, w.wince))
+    for k in 0..MUSCLES { t[k] = t[k] * (1.0f32 - std.f32.max(gasp, angry * 0.75)) }
+    t[BROW_LEFT] += gasp * 1.25 - angry * 0.75
+    t[BROW_RIGHT] += gasp * 1.25 - angry * 0.75
+    t[KNIT] += angry * 1.0
+    t[LID_LEFT] += gasp * 1.15 - angry * 0.20
+    t[LID_RIGHT] += gasp * 1.15 - angry * 0.20
+    t[SQUINT] += angry * 0.55
+    t[SMILE] -= angry * 0.75
+    t[OPEN] += gasp * 1.0
+    t[IRIS] -= gasp * 0.55
+
+    // 베이면 눈을 질끈 감고 이를 악문다.
+    let pain = smooth(0.20, 0.60, w.wince)
+    for k in 0..MUSCLES { t[k] = t[k] * (1.0f32 - pain) }
+    t[BROW_LEFT] -= pain * 0.60
+    t[BROW_RIGHT] -= pain * 0.60
+    t[KNIT] += pain * 1.0
+    t[SQUINT] += pain * 1.0
+    t[GRIT] += pain * 1.0
+    t[SMILE] += pain * 0.25
+
+    if w.done == 1 && gasp <= 0.0 { w.verdict(mut t) }
+    if w.regrow > 0.0 {
+        t[BROW_LEFT] += 0.9
+        t[BROW_RIGHT] += 0.9
+        t[LID_LEFT] += 0.7
+        t[LID_RIGHT] += 0.7
+        t[OPEN] += 0.45
+    }
+    let pace = if w.shock > 0.9 || w.wince > 0.8 { 30.0f32 } else { 11.0f32 }
+    for k in 0..MUSCLES { w.mood[k] += (t[k] - w.mood[k]) * std.f32.min(dt * pace, 1.0) }
+}
+
+/// 거울을 본 표정.
+priv fn Shop.verdict(w: Shop, mut t: [f32]) {
+    let bald = w.missed[0] + w.missed[1]
+    let clean = w.remaining() < 0.035
+    if bald == 2 {
+        // 눈썹이 둘 다 없으면 울상
+        t[SAD] += 1.2
+        t[BROW_LEFT] += 0.5
+        t[BROW_RIGHT] += 0.5
+        t[SMILE] -= 1.1
+        t[LID_LEFT] += 0.25
+        t[LID_RIGHT] += 0.25
+    } else if bald == 1 {
+        // 남은 한쪽으로 노려본다.
+        t[BROW_LEFT] -= 0.75
+        t[BROW_RIGHT] -= 0.75
+        t[KNIT] += 1.0
+        t[SQUINT] += 0.5
+        t[SMILE] -= 0.7
+    } else if clean && w.nicked == 0 {
+        t[SMILE] += 1.25
+        t[GRIT] += 0.75
+        t[SQUINT] += 0.45
+        t[BROW_LEFT] += 0.55
+        t[BROW_RIGHT] += 0.55
+    } else if w.nicked >= 4 {
+        t[BROW_LEFT] -= 0.6
+        t[BROW_RIGHT] -= 0.6
+        t[KNIT] += 0.8
+        t[SMILE] -= 0.8
+        t[LID_LEFT] -= 0.25
+        t[LID_RIGHT] -= 0.25
+    } else if clean {
+        t[SMILE] += 0.75
+        t[BROW_LEFT] += 0.25
+        t[BROW_RIGHT] += 0.25
+    } else {
+        // 이게 다 민 거라고?
+        t[BROW_RIGHT] += 1.0
+        t[BROW_LEFT] -= 0.4
+        t[LID_LEFT] -= 0.2
+        t[SMILE] -= 0.3
+    }
+}

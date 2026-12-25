@@ -104,10 +104,10 @@ pub fn Shop.tick(mut w: Shop, dt: f32, from: V3, dir: V3, held: bool) {
         let eye = w.unturn(dir).unit_or(v3(0.0, 0.0, -1.0))
         let (p, gap) = w.find(w.from_world(from), eye)
         if p.y < -1.16 { p = settle(v3(p.x, -1.16, p.z)) }
-        // 턱선 너머 목처럼 깊이가 확 바뀌면 날을 들었다가 새 자리에 다시 댄다.
+        // 턱선 너머 목이나 귀 뒤처럼 깊이가 확 바뀌면 날을 들었다가 새 자리에 다시 댄다.
         let jump = p.sub(w.goal)
         let deep = std.f32.abs(jump.dot(eye))
-        if w.contact == 1 && deep > 0.12 && deep > jump.len() * 0.78 { w.lift_off() }
+        if w.contact == 1 && deep > 0.26 && deep > jump.len() * 0.82 { w.lift_off() }
         // 코나 턱선을 넘을 때 깊이가 바뀌는 것은 손놀림으로 치지 않는다.
         if dt > 0.0 { w.dash += (jump.flat(eye).len() / dt - w.dash) * std.f32.min(dt * 30.0, 1.0) }
         w.goal = p

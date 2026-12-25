@@ -82,7 +82,7 @@ function measure() {
   G.paintWood(view.width, view.height); G.frame(W, H, 0, 0, 1)
   const a = G.project(0, 0, 0), b = G.project(0, 1, 0); e.sv_hand(w, 225 / Math.max((b[1] - a[1]) * H / 2, 1))
 }
-const shapeOf = over => { const tall = W < H; return over ? (tall ? [0, .30, .86] : [-Math.min(320 / W, .46), -.02, 1]) : (tall ? [0, .02, 1] : [0, .015, 1]) }
+const shapeOf = over => { const tall = W < H; return over ? (tall ? [0, .30, .86] : [-Math.min(320 / W, .46), -.02, 1]) : (tall ? [0, .06, 1] : [0, .015, 1]) }
 const px = p => [(p[0] * .5 + .5) * W, (.5 - p[1] * .5) * H]
 
 // ── 입력 ──
@@ -90,11 +90,16 @@ let mx = 0, my = 0, held = false, spin = null, ptr = null, keys = new Set(), tou
 const rayAt = (x, y) => G.ray(x / W * 2 - 1, 1 - y / H * 2)
 const hits = (x, y) => { F(at.ray, 6).set(rayAt(x, y)); return e.sv_touches(w, at.ray, 6) }
 const pose = (y, p) => e.sv_pose(w, y, p)
-function move(ev) { touch = ev.pointerType === 'touch'; mx = ev.clientX; my = ev.clientY - (touch ? 46 : 0); inside = true }
+function move(ev) {
+  touch = ev.pointerType === 'touch'; mx = ev.clientX; inside = true
+  if (!touch) { my = ev.clientY; return }
+  const off = Math.min(24, H * .03), y = ev.clientY
+  my = hits(mx, y - off) ? y - off : hits(mx, y - off * .5) ? y - off * .5 : hits(mx, y) ? y : y - off
+}
 view.addEventListener('pointerdown', ev => {
   if (ptr !== null || ev.button > 2) return
   wake(); move(ev); ptr = ev.pointerId; try { view.setPointerCapture(ptr) } catch {}
-  if (hud[I.done] || hud[I.regrow] || ev.button || !(hits(mx, my) || (touch && hits(mx, ev.clientY)))) { spin = [ev.clientX, ev.clientY, hud[I.yawTo], hud[I.pitchTo]]; body.classList.add('spin'); if (!hud[I.done]) tip.spun = true }
+  if (hud[I.done] || hud[I.regrow] || ev.button || !hits(mx, my)) { spin = [ev.clientX, ev.clientY, hud[I.yawTo], hud[I.pitchTo]]; body.classList.add('spin'); if (!hud[I.done]) tip.spun = true }
   else { held = true; begin() }
 })
 view.addEventListener('pointermove', ev => {

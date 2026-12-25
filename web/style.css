@@ -50,13 +50,14 @@ dd{font:400 22px/1 Hyeon,sans-serif;font-variant-numeric:tabular-nums}
 @media (max-width:940px) and (min-aspect-ratio:1/1){#kit{flex-direction:column;align-items:flex-start}}
 @media (max-aspect-ratio:1/1){
  h1{flex-direction:column;justify-content:flex-start;align-items:center;padding:calc(var(--u)*7) 0 0;gap:0;font-size:calc(var(--u)*21)}h1{flex-direction:row;justify-content:center;gap:.12em;align-items:flex-start}h1 span{writing-mode:horizontal-tb;letter-spacing:-.05em}
- #tools{bottom:auto;top:calc(var(--pad) + 52px);right:var(--pad);flex-direction:column-reverse;align-items:flex-end}
- #kit{bottom:auto;top:calc(var(--pad) + 52px)}
- body.intro #kit{top:min(calc(var(--u)*31),136px)}
+ #tools{bottom:auto;top:calc(var(--pad) + 48px);right:var(--pad);flex-direction:column-reverse;align-items:flex-end;gap:6px}
+ #kit{top:auto;bottom:calc(var(--pad) + 48px);left:var(--pad);right:var(--pad);justify-content:center}
+ #kit button{flex:1;padding-inline:6px}
  h1{font-size:min(calc(var(--u)*21),90px);padding-top:min(calc(var(--u)*7),34px)}
  #poses{width:calc(100% - var(--pad)*2)}#poses button{flex:1;padding-inline:2px;white-space:nowrap}
  #card{right:0;left:0;top:auto;bottom:0;transform:none;width:auto;border-radius:12px 12px 0 0;padding:20px 20px calc(18px + env(safe-area-inset-bottom))}#card h2{font-size:32px}dl{margin:12px 0 16px;display:grid;grid-template-columns:1fr 1fr;column-gap:20px}
- #lead{font-size:15px}
+ #lead,#hint{bottom:calc(var(--pad) + 98px);font-size:15px}
+ #lead{white-space:normal;max-width:calc(100% - var(--pad)*2);text-align:center}
  #made{font-size:16px;top:8px}
  html[lang=en] h1{font-size:min(calc(var(--u)*14.2),64px);padding-top:min(calc(var(--u)*10),42px);gap:0}html[lang=en] h1 br{display:none}html[lang=en] h1 span:last-child{white-space:pre}
 }

@@ -381,7 +381,11 @@ pub fn Shop.bowl_tick(mut w: Shop, dt: f32) {
         w.bowl.bp.y = BALL_R + std.f32.sin(w.time * 2.6) * 0.025
         return
     }
-    if w.bowl.phase != BOWL_ROLL { return }
+    if w.bowl.phase != BOWL_ROLL {
+        // 판정 뒤에도 공중에 뜬 핀이 자연스럽게 떨어져 멈추도록 계속 굴린다.
+        let _m = w.step_pins(dt)
+        return
+    }
 
     w.bowl.roll_t += dt
     let on_lane = w.bowl.gutter == 0 && w.bowl.bp.z > PIT_Z
@@ -554,46 +558,7 @@ pub fn Shop.bowl_tick(mut w: Shop, dt: f32) {
     }
 
     // 핀 이동·중력·바닥·벽 반사
-    let moving: u32 = 0
-    for i in 0..PINS {
-        if w.bowl.pins[i].standing == 0 { continue }
-        let p = w.bowl.pins[i]
-        let spd = p.v.len() + p.w.len() * 0.3
-        if p.hit == 1 || spd > 0.05 {
-            p.v.y -= 24.0 * dt
-            p.p = p.p.mad(p.v, dt)
-            p.q = p.q.step(p.w, dt)
-            let up = p.q.rot(v3(0.0, 1.0, 0.0))
-            // 바닥 높이: 서 있을 때는 0, 누우면 반지름만큼
-            let floor_y = if p.p.z < PIT_Z { -2.2f32 } else if std.f32.abs(p.p.x) > LANE_HALF { -0.35f32 } else { 0.0f32 }
-            let lowest = std.f32.min(p.p.y, p.p.y + up.y * PIN_H)
-            let support = floor_y + (1.0f32 - std.f32.abs(up.y)) * PIN_R * 0.72
-            if lowest < support {
-                p.p.y += support - lowest
-                if p.v.y < -0.5 { p.v.y = -p.v.y * 0.28 } else { p.v.y = 0.0 }
-                p.v.x *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
-                p.v.z *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
-                p.w = p.w.mul(1.0f32 - std.f32.min(dt * 2.4, 0.5))
-            }
-            // 옆벽 / 뒤벽 반사
-            if std.f32.abs(p.p.x) > GUTTER_X + 0.45 {
-                p.p.x = (if p.p.x < 0.0 { -1.0f32 } else { 1.0f32 }) * (GUTTER_X + 0.45)
-                p.v.x = -p.v.x * 0.42
-            }
-            if p.p.z < BACK_Z {
-                p.p.z = BACK_Z
-                p.v.z = std.f32.abs(p.v.z) * 0.30
-            }
-            // 조금 기울어진 핀은 중력으로 마저 넘어짐
-            if up.y < 0.94 && up.y > 0.15 {
-                let fall_ax = v3(0.0, 1.0, 0.0).cross(up).unit_or(v3(1.0, 0.0, 0.0))
-                p.w = p.w.mad(fall_ax, 14.0 * dt)
-            }
-            if p.v.len() > 0.35 || p.w.len() > 0.55 { moving += 1 }
-            w.bowl.pins[i] = p
-        }
-        if pin_knocked(w.bowl.pins[i]) { w.bowl.pins[i].down = 1 }
-    }
+    let moving = w.step_pins(dt)
 
     // 투구 종료 판정
     let ball_done = w.bowl.bp.z <= PIT_Z + 0.3 || w.bowl.bv.len() < 0.45 || w.bowl.roll_t > 4.2
@@ -633,6 +598,47 @@ pub fn Shop.bowl_tick(mut w: Shop, dt: f32) {
             w.bowl.phase = BOWL_FRAME
         }
     }
+}
+
+priv fn Shop.step_pins(mut w: Shop, dt: f32) -> u32 {
+    let moving: u32 = 0
+    for i in 0..PINS {
+        if w.bowl.pins[i].standing == 0 { continue }
+        let p = w.bowl.pins[i]
+        let spd = p.v.len() + p.w.len() * 0.3
+        if p.hit == 1 || spd > 0.05 {
+            p.v.y -= 24.0 * dt
+            p.p = p.p.mad(p.v, dt)
+            p.q = p.q.step(p.w, dt)
+            let up = p.q.rot(v3(0.0, 1.0, 0.0))
+            let floor_y = if p.p.z < PIT_Z { -2.2f32 } else if std.f32.abs(p.p.x) > LANE_HALF { -0.35f32 } else { 0.0f32 }
+            let lowest = std.f32.min(p.p.y, p.p.y + up.y * PIN_H)
+            let support = floor_y + (1.0f32 - std.f32.abs(up.y)) * PIN_R * 0.72
+            if lowest < support {
+                p.p.y += support - lowest
+                if p.v.y < -0.5 { p.v.y = -p.v.y * 0.28 } else { p.v.y = 0.0 }
+                p.v.x *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
+                p.v.z *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
+                p.w = p.w.mul(1.0f32 - std.f32.min(dt * 2.4, 0.5))
+            }
+            if std.f32.abs(p.p.x) > GUTTER_X + 0.45 {
+                p.p.x = (if p.p.x < 0.0 { -1.0f32 } else { 1.0f32 }) * (GUTTER_X + 0.45)
+                p.v.x = -p.v.x * 0.42
+            }
+            if p.p.z < BACK_Z {
+                p.p.z = BACK_Z
+                p.v.z = std.f32.abs(p.v.z) * 0.30
+            }
+            if up.y < 0.94 && up.y > 0.15 {
+                let fall_ax = v3(0.0, 1.0, 0.0).cross(up).unit_or(v3(1.0, 0.0, 0.0))
+                p.w = p.w.mad(fall_ax, 14.0 * dt)
+            }
+            if p.v.len() > 0.35 || p.w.len() > 0.55 { moving += 1 }
+            w.bowl.pins[i] = p
+        }
+        if pin_knocked(w.bowl.pins[i]) { w.bowl.pins[i].down = 1 }
+    }
+    moving
 }
 
 priv fn write_mat(q: Quat, pos: V3, mut out: [f32], off: u64) {

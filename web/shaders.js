@@ -320,14 +320,14 @@ void main(){ vec3 N=normalize(vN),V=normalize(uEye-vP); float part=vM.y,sh=lit(v
     for(int i=0;i<48;i++){ vec4 tr=uTracks[i]; if(tr.z<=.01) continue; vec2 d=(vP.xz-tr.xy)*vec2(1.,.48);
       float e=length(d)/(tr.z*(.85+.25*vn(vP.xz*5.+float(i)))); float m=smoothstep(1.,.35,e);
       if(tr.w<.5) blood=max(blood,m); else foam=max(foam,m); }
-    wood=mix(wood,vec3(.30,.008,.010),blood*.92);
+    wood=mix(wood,vec3(.24,.006,.008),blood*.94);
     wood=mix(wood,vec3(.86,.85,.82),foam*.82);
     // 천장 형광 띠 반사 + 핀덱 조명
     vec3 R=reflect(-V,N);
     float strip=smoothstep(.35,.04,abs(abs(vP.x+R.x*6.)-2.4))*.30+smoothstep(.50,.06,abs(vP.x+R.x*5.))*.22;
     float pindeck=smoothstep(-16.,-27.,vP.z);
-    float sheen=pow(max(dot(N,normalize(vec3(0.,.55,-.85)+V)),0.),28.)*(.45+blood*.8-foam*.25);
-    col=wood*(vec3(.92,.86,.78)*(.58+pindeck*.55)*mix(.45,1.,sh)*bsh)+vec3(1.,.96,.90)*(strip*.22+sheen*.22)*mix(.5,1.,sh);
+    float sheen=pow(max(dot(N,normalize(vec3(0.,.55,-.85)+V)),0.),28.)*(.45-blood*.30-foam*.25);
+    col=wood*(vec3(.92,.86,.78)*(.58+pindeck*.55)*mix(.45,1.,sh)*bsh)+vec3(1.,.96,.90)*(strip*.22*(1.-blood*.65)+sheen*.22)*mix(.5,1.,sh);
     // 조준 가이드라인 (uAim: x, ang, hook, active)
     if(uAim.w>.5&&vP.z<-1.2&&vP.z>-24.0){
       float dz=-1.2-vP.z,t=dz/22.8;

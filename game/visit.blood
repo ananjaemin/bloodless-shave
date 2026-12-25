@@ -92,6 +92,10 @@ pub fn Shop.advance(mut w: Shop, dt: f32, from: V3, dir: V3, held: bool) {
 }
 
 pub fn Shop.tick(mut w: Shop, dt: f32, from: V3, dir: V3, held: bool) {
+    if w.bowl.active == 1 {
+        w.bowl_tick(dt)
+        return
+    }
     w.time += dt
     if w.regrow > 0.0 {
         let was = w.regrow
@@ -187,18 +191,22 @@ pub fn Shop.bits(w: Shop, mut out: [Bit]) -> u64 {
 pub fn Shop.blobs(w: Shop, mut out: [Blob]) -> u64 {
     let n: u64 = 0
     if out.len() < NICKS + DROPS + LUMPS { return 0 }
+    let bowling = w.bowl.active == 1
     for k in w.nicks {
         if k.live == 0 { continue }
-        let up = w.turn(k.n)
+        let up = if bowling { w.bowl_rot(k.n) } else { w.turn(k.n) }
         if k.paper > 0.0 {
             let drop = smooth(9.0, 8.4, k.paper)
             let pop = 1.0f32 + std.f32.exp(-k.paper * 11.0) * 0.5
-            out[n] = Blob { p: w.to_world(k.p.mad(k.n, 0.006)), size: 0.062 * pop * drop, n: up, kind: 1.0, a: k.soak, b: k.turn, c: 0.0, d: 0.0 }
+            let wp = if bowling { w.bowl_world(k.p.mad(k.n, 0.006)) } else { w.to_world(k.p.mad(k.n, 0.006)) }
+            out[n] = Blob { p: wp, size: 0.062 * pop * drop, n: up, kind: 1.0, a: k.soak, b: k.turn, c: 0.0, d: 0.0 }
         } else {
-            out[n] = Blob { p: w.to_world(k.p), size: 0.006 + std.f32.min(k.bead, 1.0) * 0.013, n: up, kind: 0.0, a: 0.75, b: k.turn, c: 0.0, d: 0.0 }
+            let wp = if bowling { w.bowl_world(k.p) } else { w.to_world(k.p) }
+            out[n] = Blob { p: wp, size: 0.006 + std.f32.min(k.bead, 1.0) * 0.013, n: up, kind: 0.0, a: 0.75, b: k.turn, c: 0.0, d: 0.0 }
         }
         n += 1
     }
+    if bowling { return n }
     for d in w.drops {
         if d.mode == 1 {
             let hang = std.f32.min(d.wet, 0.7)

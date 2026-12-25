@@ -1,7 +1,7 @@
 /// 효과음 합성. 앞의 세 개는 끊김 없이 도는 소리이고 나머지는 한 번 나는 소리다.
 namespace shave
 
-pub const SOUNDS: u32 = 13
+pub const SOUNDS: u32 = 17
 /// 0 수염 써는 소리, 1 맨살 미끄러지는 소리, 2 팽팽하게 당겨지는 소리
 pub const LOOPS: u32 = 3
 
@@ -20,6 +20,10 @@ priv fn seconds(id: u32) -> f32 {
         10 => 1.70
         11 => 0.30
         12 => 0.55
+        13 => 1.80
+        14 => 0.85
+        15 => 0.38
+        16 => 1.50
         _ => 0.0
     }
 }
@@ -73,6 +77,24 @@ priv fn once(id: u32, t: f32, n: f32, low: f32, band: f32) -> f32 {
             let breath = std.f32.min(t * 11.0, 1.0) * smooth(0.50, 0.26, t)
             (low * voice * 0.85 + band * 0.16) * breath
         }
+        // 볼링 핀 충돌: 단단한 나무 핀이 연쇄로 부딪히는 딸각·우르르
+        14 => {
+            let c1 = (wave(620.0, t) * 0.5 + wave(1180.0, t) * 0.4 + wave(1960.0, t) * 0.25) * decay(t, 28.0)
+            let t2 = after(t, 0.045)
+            let c2 = (wave(740.0, t2) * 0.45 + wave(1420.0, t2) * 0.35 + band * 0.6) * decay(t2, 22.0) * gate(t, 0.045)
+            let t3 = after(t, 0.11)
+            let c3 = (wave(540.0, t3) * 0.4 + wave(1090.0, t3) * 0.3 + band * 0.5) * decay(t3, 18.0) * gate(t, 0.11)
+            let t4 = after(t, 0.21)
+            let c4 = (wave(830.0, t4) * 0.35 + wave(1640.0, t4) * 0.25) * decay(t4, 16.0) * gate(t, 0.21)
+            let thump = wave(110.0, t) * decay(t, 20.0) * 0.65 + band * decay(t, 14.0) * 0.45
+            (c1 + c2 * 0.85 + c3 * 0.7 + c4 * 0.5 + thump) * 0.72
+        }
+        // 거터 쿵
+        15 => (wave(95.0f32 - t * 40.0, t) * 0.7 + wave(215.0, t) * 0.28 + low * 0.65) * decay(t, 12.0) * 0.85
+        // 스트라이크 팡파르
+        16 => (bell(523.25, t, 3.2) + bell(659.25, after(t, 0.07), 3.0) * gate(t, 0.07)
+            + bell(783.99, after(t, 0.14), 2.8) * gate(t, 0.14)
+            + bell(1046.5, after(t, 0.22), 2.1) * gate(t, 0.22) * 1.1) * 0.24
         _ => 0.0
     }
 }
@@ -92,7 +114,7 @@ pub fn render(id: u32, rate: u32, mut out: [f32]) -> u64 {
     if count == 0 || out.len() < count || rate < 8000 { return 0 }
     let s: u32 = id * 7919 + 2463534242
     let fr = rate.to_f32()
-    if id >= LOOPS {
+    if id >= LOOPS && id != 13 {
         let low: f32 = 0.0
         let mid: f32 = 0.0
         let fade = fr * 0.004
@@ -133,7 +155,12 @@ pub fn render(id: u32, rate: u32, mut out: [f32]) -> u64 {
             low += (n - low) * 0.10
             mid += (n - mid) * 0.35
             let t = i.to_f32() / fr
-            let v = if id == 1 { (mid - low) * 0.55 } else {
+            let v = if id == 1 { (mid - low) * 0.55 } else if id == 13 {
+                // 나무 레인 위로 굴러가는 낮고 묵직한 구름 소리
+                let wood = wave(58.0, t) * 0.28 + wave(92.0, t) * 0.20 + wave(146.0, t) * 0.10
+                let throb = 0.72f32 + 0.28f32 * wave(5.5, t)
+                (low * 1.45 + wood * 0.55 + (mid - low) * 0.22) * throb
+            } else {
                 // 가죽이 당겨지듯 불규칙하게 삐걱댄다.
                 let saw = std.f32.fract(86.0f32 * t) * 2.0 - 1.0
                 (std.f32.tanh(saw * 1.6) * 0.30 + (mid - low) * 0.5) * (wave(23.0, t) * 0.35 + 0.65) * 0.8

@@ -308,6 +308,73 @@ test "every sound is audible, bounded and loops without a jump" {
             sum += x * x
         }
         assert std.f32.sqrt(sum / n.to_f32()) > 0.004
-        if id < LOOPS { assert std.f32.abs(out[0] - out[n - 1]) < 0.6 }
+        if id < LOOPS || id == 13 { assert std.f32.abs(out[0] - out[n - 1]) < 0.6 }
     }
+}
+
+test "bowling pin mesh is whole and upright" {
+    let vs = Vec.with_capacity<Vert>(20000)
+    for _i in 0..20000u64 { vs.push(Vert.default()) }
+    let tris = Vec.with_capacity<u32>(120000)
+    for _i in 0..120000u64 { tris.push(0) }
+    let (nv, ni) = build(PIN_MESH, v3(-0.52, -0.08, -0.52), 0.044, 25, 65, 25, mut vs, mut tris)
+    assert nv > 1000 && ni > 3000 && ni % 3 == 0
+    for i in 0..ni { assert tris[i].to_u64() < nv }
+    let volume: f32 = 0.0
+    for t in 0..ni / 3 {
+        let a = vs[tris[t * 3].to_u64()].p
+        let b = vs[tris[t * 3 + 1].to_u64()].p
+        let c = vs[tris[t * 3 + 2].to_u64()].p
+        volume += a.dot(b.cross(c)) / 6.0
+    }
+    assert volume > 0.3 && volume < 1.2
+}
+
+test "bowling center throw knocks down pins and settles" {
+    let w = seated(7)
+    for i in 0..HAIRS { w.hairs[i].len = 0.0 }
+    w.bowl_enter()
+    assert w.bowl.active == 1 && w.bowl.phase == BOWL_AIM && w.bowl.wire > 0.9
+    w.bowl_aim(0.35, -0.012, -0.15)
+    w.bowl_throw(0.88, -0.012, -0.15)
+    assert w.bowl.phase == BOWL_ROLL
+    for _k in 0..320u64 { w.advance(0.0166, EYE, v3(0.0, 0.0, -1.0), false) }
+    assert w.bowl.phase == BOWL_SETTLE || w.bowl.phase == BOWL_FRAME
+    assert w.bowl.frame_pins >= 6
+    assert w.bowl.wire < 0.9
+}
+
+test "half-shaved beard hooks the bowling head and wide throw enters gutter" {
+    let w = seated(9)
+    // 왼쪽 볼만 밀고 오른쪽 수염은 남긴다 -> 오른쪽(+x)으로 휘어야 한다
+    for i in 0..HAIRS {
+        if w.hairs[i].zone == LEFT { w.hairs[i].len = 0.0 }
+    }
+    w.bowl_enter()
+    assert w.bowl.beard_asym > 0.7
+    w.bowl_throw(0.75, 0.0, 0.0)
+    for _k in 0..70u64 { w.advance(0.0166, EYE, v3(0.0, 0.0, -1.0), false) }
+    assert w.bowl.bp.x > 0.8
+
+    // 크게 비스듬히 던지면 거터로 빠진다
+    let g = seated(9)
+    for i in 0..HAIRS { g.hairs[i].len = 0.0 }
+    g.bowl_enter()
+    g.bowl_aim(2.4, 0.30, 0.0)
+    g.bowl_throw(0.80, 0.30, 0.0)
+    for _k in 0..160u64 { g.advance(0.0166, EYE, v3(0.0, 0.0, -1.0), false) }
+    assert g.bowl.gutter == 1
+}
+
+test "blood and foam leave tracks on the bowling lane" {
+    let w = seated(5)
+    w.at = settle(v3(0.0, -0.60, 0.85))
+    w.n = normal_at(w.at)
+    w.cut_skin(v3(1.0, 0.0, 0.0), 2.5)
+    w.bowl_enter()
+    assert w.bowl.blood_amt > 0.15
+    w.bowl_throw(0.80, 0.0, 0.0)
+    for _k in 0..90u64 { w.advance(0.0166, EYE, v3(0.0, 0.0, -1.0), false) }
+    assert w.bowl.track_at >= 5
+    assert w.bowl.tracks[0].r > 0.1 && w.bowl.tracks[0].kind == 0.0
 }

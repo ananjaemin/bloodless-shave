@@ -18,6 +18,7 @@ function makeRenderer(gl, blood) {
     cape: program(CAPE_VS, CAPE_FS), blob: program(BLOB_VS, BLOB_FS), wood: program(WOOD_VS, WOOD_FS), copy: program(WOOD_VS, COPY_FS),
     foam: program(FOAM_VS, FOAM_FS), brush: program(RAZOR_VS, BRUSH_FS), towel: program(RAZOR_VS, TOWEL_FS), foamZ: program(FOAM_VS, FOAM_Z),
     headZ: program(HEAD_VS, DEPTH_FS), hairZ: program(HAIR_VS, DEPTH_FS), razorZ: program(RAZOR_VS, DEPTH_FS), blobZ: program(BLOB_VS, DEPTH_FS),
+    pin: program(PIN_VS, PIN_FS), pinZ: program(PIN_VS, DEPTH_FS), alley: program(ALLEY_VS, ALLEY_FS),
   }
   const attr = (loc, n, stride, off, div = 0) => { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride, off); gl.vertexAttribDivisor(loc, div) }
   const mesh = id => {
@@ -27,7 +28,47 @@ function makeRenderer(gl, blood) {
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tris, gl.STATIC_DRAW)
     return { vao, n: tris.length }
   }
-  const head = mesh(0), razor = mesh(1), ball = mesh(2), cape = mesh(3), brush = mesh(5), towel = mesh(6)
+  const head = mesh(0), razor = mesh(1), ball = mesh(2), cape = mesh(3), brush = mesh(5), towel = mesh(6), pin = mesh(7)
+
+  // 볼링 핀 10개 인스턴스 행렬 버퍼
+  const pinBuf = gl.createBuffer()
+  gl.bindVertexArray(pin.vao); gl.bindBuffer(gl.ARRAY_BUFFER, pinBuf); gl.bufferData(gl.ARRAY_BUFFER, 10 * 64, gl.DYNAMIC_DRAW)
+  for (let i = 0; i < 4; i++) attr(3 + i, 4, 64, i * 16, 1)
+
+  // 볼링장 정적 메시 (레인, 거터, 연석, 벽, 천장, 피트/후드)
+  const alley = (() => {
+    const V = [], T = []
+    const quad = (a, b, c, d, n, part) => {
+      const i = V.length / 10
+      for (const p of [a, b, c, d]) V.push(p[0], p[1], p[2], n[0], n[1], n[2], 1, part, 0, 0)
+      T.push(i, i + 1, i + 2, i, i + 2, i + 3)
+    }
+    const z0 = 10, z1 = -32.2, z2 = -34.2, L = 3.85, G = 5.10, C = 6.2, W = 6.4, H = 10.2
+    // 나무 레인 (part 0)
+    quad([-L, 0, z0], [L, 0, z0], [L, 0, z1], [-L, 0, z1], [0, 1, 0], 0)
+    // 양쪽 거터 바닥 & 옆면 (part 1)
+    for (const s of [-1, 1]) {
+      const x0 = s * L, x1 = s * G, x2 = s * C
+      quad([x0, -.38, z0], [x1, -.38, z0], [x1, -.38, z1], [x0, -.38, z1], [0, 1, 0], 1)
+      quad([x0, 0, z0], [x0, -.38, z0], [x0, -.38, z1], [x0, 0, z1], [s, 0, 0], 1)
+      quad([x1, -.38, z0], [x1, .30, z0], [x1, .30, z1], [x1, -.38, z1], [-s, 0, 0], 1)
+      quad([x1, .30, z0], [x2, .30, z0], [x2, .30, z1], [x1, .30, z1], [0, 1, 0], 1)
+    }
+    // 양쪽 벽 & 천장 (part 2)
+    quad([-W, 0, z0], [-W, 0, z2], [-W, H, z2], [-W, H, z0], [1, 0, 0], 2)
+    quad([W, 0, z2], [W, 0, z0], [W, H, z0], [W, H, z2], [-1, 0, 0], 2)
+    quad([-W, H, z0], [W, H, z0], [W, H, z2], [-W, H, z2], [0, -1, 0], 2)
+    // 피트 바닥, 뒤벽, 핀세터 후드 (part 3)
+    quad([-W, -2.2, z1], [W, -2.2, z1], [W, -2.2, z2], [-W, -2.2, z2], [0, 1, 0], 3)
+    quad([-W, -2.2, z2], [W, -2.2, z2], [W, H, z2], [-W, H, z2], [0, 0, 1], 3)
+    quad([-W, 4.6, -31.8], [W, 4.6, -31.8], [W, H, -31.8], [-W, H, -31.8], [0, 0, 1], 3)
+    quad([-W, 4.6, -31.8], [W, 4.6, -31.8], [W, 4.6, z2], [-W, 4.6, z2], [0, -1, 0], 3)
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(V), gl.STATIC_DRAW)
+    attr(0, 3, 40, 0); attr(1, 3, 40, 12); attr(2, 4, 40, 24)
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(T), gl.STATIC_DRAW)
+    return { vao, n: T.length }
+  })()
 
   // 수염: 뿌리는 고정, 휘어짐과 길이는 매 프레임
   const bendBuf = gl.createBuffer(), bitBuf = gl.createBuffer(), blobBuf = gl.createBuffer()
@@ -85,6 +126,20 @@ function makeRenderer(gl, blood) {
   }
 
   const EYE = [.308, .115, .535] // game/head.blood의 eye_at과 같다
+  const ID4 = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+  const bcam = { eye: [0, 3.6, 6.4], to: [0, 1.0, -13], view: ID4 }
+  function useCommon(pr, view, eye, hud, time, lt, model, bowl, bowlM, wire) {
+    const { p, u } = pr; gl.useProgram(p)
+    gl.uniformMatrix4fv(u.uView, false, view); if (u.uEye) gl.uniform3fv(u.uEye, eye)
+    if (u.uPose) gl.uniform2f(u.uPose, hud[0], hud[1]); if (u.uAt) gl.uniform3f(u.uAt, hud[18], hud[19], hud[20]); if (u.uTug) gl.uniform3f(u.uTug, hud[21], hud[22], hud[23])
+    if (u.uPress) gl.uniform1f(u.uPress, 1 - Math.min(hud[49] / .11, 1)); if (u.uWince) gl.uniform1f(u.uWince, hud[3]); if (u.uTime) gl.uniform1f(u.uTime, time)
+    if (u.uSkin) gl.uniform1i(u.uSkin, 0); if (u.uShell) gl.uniform1i(u.uShell, 3); if (u.uShadow) gl.uniform1i(u.uShadow, 1); if (u.uLight) gl.uniformMatrix4fv(u.uLight, false, lt)
+    if (u.uModel) gl.uniformMatrix4fv(u.uModel, false, model); if (u.uBlink) gl.uniform1f(u.uBlink, hud[2]); if (u.uLook) gl.uniform3f(u.uLook, hud[4], hud[5], hud[6]); if (u.uFace) gl.uniform1fv(u.uFace, hud.subarray(64, 76))
+    if (u.uBowl) gl.uniform1f(u.uBowl, bowl); if (u.uBowlM) gl.uniformMatrix4fv(u.uBowlM, false, bowlM); if (u.uWire) gl.uniform1f(u.uWire, wire)
+    return u
+  }
+  const solid = m => { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0) }
+
   function draw(H, time) {
     const { hud, y0, y1, skin, bends, bits, nbits, blobs, nblobs, stains } = H
     if (y1 > y0) { gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, 832, y1 - y0, gl.RGBA, gl.UNSIGNED_BYTE, skin, y0 * 3328) }
@@ -93,16 +148,7 @@ function makeRenderer(gl, blood) {
     if (nblobs) { gl.bindBuffer(gl.ARRAY_BUFFER, blobBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, blobs, 0, nblobs * 12) }
     const v3 = i => [hud[i], hud[i + 1], hud[i + 2]], at = v3(24), ax = v3(27), n = v3(30), hd = v3(33)
     const model = new Float32Array([...ax, 0, ...n, 0, ...hd, 0, ...at, 1])
-    const use = (pr, view, eye) => {
-      const { p, u } = pr; gl.useProgram(p)
-      gl.uniformMatrix4fv(u.uView, false, view); if (u.uEye) gl.uniform3fv(u.uEye, eye)
-      if (u.uPose) gl.uniform2f(u.uPose, hud[0], hud[1]); if (u.uAt) gl.uniform3f(u.uAt, hud[18], hud[19], hud[20]); if (u.uTug) gl.uniform3f(u.uTug, hud[21], hud[22], hud[23])
-      if (u.uPress) gl.uniform1f(u.uPress, 1 - Math.min(hud[49] / .11, 1)); if (u.uWince) gl.uniform1f(u.uWince, hud[3]); if (u.uTime) gl.uniform1f(u.uTime, time)
-      if (u.uSkin) gl.uniform1i(u.uSkin, 0); if (u.uShell) gl.uniform1i(u.uShell, 3); if (u.uShadow) gl.uniform1i(u.uShadow, 1); if (u.uLight) gl.uniformMatrix4fv(u.uLight, false, light)
-      if (u.uModel) gl.uniformMatrix4fv(u.uModel, false, model); if (u.uBlink) gl.uniform1f(u.uBlink, hud[2]); if (u.uLook) gl.uniform3f(u.uLook, hud[4], hud[5], hud[6]); if (u.uFace) gl.uniform1fv(u.uFace, hud.subarray(64, 76))
-      return u
-    }
-    const solid = m => { gl.bindVertexArray(m.vao); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0) }
+    const use = (pr, view, eye) => useCommon(pr, view, eye, hud, time, light, model, 0, ID4, 0)
     const hair = (pr, view, eye, fat) => {
       const u = use(pr, view, eye); gl.uniform1f(u.uFat, fat); gl.uniform1f(u.uFree, 0); gl.bindVertexArray(beard); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 14, HAIRS)
       if (nbits) { gl.uniform1f(u.uFree, 1); gl.bindVertexArray(loose); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 14, nbits) }
@@ -125,5 +171,73 @@ function makeRenderer(gl, blood) {
     if (showRazor) { use(held[0], cam.view, cam.eye); solid(held[1]) }
     beads(P.blob, cam.view, cam.eye)
   }
-  return { frame, ray, project, paintWood, draw }
+
+  function drawBowl(B, time, dt) {
+    const { hud, y0, y1, skin, bends, blobs, nblobs, foamy, state, pins, tracks, w, h, snapCam } = B
+    if (y1 > y0) { gl.activeTexture(gl.TEXTURE0); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, y0, 832, y1 - y0, gl.RGBA, gl.UNSIGNED_BYTE, skin, y0 * 3328) }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bendBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, bends)
+    if (nblobs) { gl.bindBuffer(gl.ARRAY_BUFFER, blobBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, blobs, 0, nblobs * 12) }
+    gl.bindBuffer(gl.ARRAY_BUFFER, pinBuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, pins)
+
+    const phase = state[17], wire = state[24], bx = state[27], by = state[28], bz = state[29]
+    const tall = w < h, aspect = w / Math.max(h, 1)
+    const fov = (tall ? 38 : 29) * Math.PI / 180, t = Math.tan(fov)
+    // 카메라 추적: 조준 때는 머리 뒤에서, 구를 때는 뒤따라가며 핀덱 앞에서 멈춘다.
+    let ex, ey, ez, tx, ty, tz
+    if (phase < .5) {
+      ex = bx * .38; ey = tall ? 3.9 : 3.55; ez = tall ? 7.6 : 7.35
+      tx = bx * .22; ty = tall ? 1.05 : 0.78; tz = -15.0
+    } else if (phase < 1.5) {
+      const p = Math.min(Math.max(-bz / 26, 0), 1)
+      ex = bx * .35; ey = 3.45 - p * .45 + (tall ? .4 : 0); ez = Math.max(bz + (tall ? 8.2 : 6.8), tall ? -13.5 : -15.2)
+      tx = bx * .22 * (1 - p * .5); ty = 1.0; tz = Math.min(bz - 9.0, -25.8)
+    } else {
+      ex = bx * .18; ey = tall ? 3.8 : 3.25; ez = tall ? -13.0 : -15.0
+      tx = 0; ty = 1.05; tz = -26.8
+    }
+    const k = snapCam ? 1 : 1 - Math.exp(-dt * 7.5)
+    bcam.eye = bcam.eye.map((v, i) => v + ([ex, ey, ez][i] - v) * k)
+    bcam.to = bcam.to.map((v, i) => v + ([tx, ty, tz][i] - v) * k)
+    const n = .4, f = 90
+    const proj = new Float32Array([1 / (t * aspect), 0, 0, 0, 0, 1 / t, 0, 0, 0, 0, -(f + n) / (f - n), -1, 0, 0, -2 * f * n / (f - n), 0])
+    const zdir = unit(sub(bcam.eye, bcam.to))
+    bcam.view = mul(proj, look(bcam.eye, zdir))
+
+    // 볼링장 그림자 조명 (머리+핀 구역을 따라감)
+    const BKEY = unit([-.28, .86, .42])
+    const focusZ = Math.max(-27.5, Math.min(-7.0, bz - 5.0))
+    const lfrom = [0 + BKEY[0] * 18, 1.0 + BKEY[1] * 18, focusZ + BKEY[2] * 18]
+    const SR = 15.0
+    const blight = mul(new Float32Array([1 / SR, 0, 0, 0, 0, 1 / SR, 0, 0, 0, 0, -1 / 22, 0, 0, 0, -18 / 22, 1]), look(lfrom, BKEY))
+
+    const ballM = state.subarray(0, 16)
+    const use = (pr, view, eye) => useCommon(pr, view, eye, hud, time, blight, ID4, 1, ballM, wire)
+    const hair = (pr, view, eye, fat) => {
+      const u = use(pr, view, eye); gl.uniform1f(u.uFat, fat); gl.uniform1f(u.uFree, 0); gl.bindVertexArray(beard); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 14, HAIRS)
+    }
+    const beads = (pr, view, eye) => { if (!nblobs) return; use(pr, view, eye); gl.bindVertexArray(ball.vao); gl.drawElementsInstanced(gl.TRIANGLES, ball.n, gl.UNSIGNED_INT, 0, nblobs) }
+    const drawPins = (pr, view, eye) => { use(pr, view, eye); gl.bindVertexArray(pin.vao); gl.drawElementsInstanced(gl.TRIANGLES, pin.n, gl.UNSIGNED_INT, 0, 10) }
+
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo); gl.viewport(0, 0, SH, SH); gl.clear(gl.DEPTH_BUFFER_BIT); gl.enable(gl.POLYGON_OFFSET_FILL); gl.polygonOffset(1.5, 2)
+    use(P.headZ, blight, lfrom); solid(head); hair(P.hairZ, blight, lfrom, 1.25); if (foamy) { use(P.foamZ, blight, lfrom); solid(foam) } beads(P.blobZ, blight, lfrom); drawPins(P.pinZ, blight, lfrom)
+    gl.disable(gl.POLYGON_OFFSET_FILL)
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    gl.clearColor(.02, .02, .025, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
+    const au = use(P.alley, bcam.view, bcam.eye)
+    gl.uniform4fv(au.uTracks, tracks)
+    const grip = 1 - state[36] * .72
+    const hookPreview = (state[35] * 1.1 + state[33] * .8) * grip
+    gl.uniform4f(au.uAim, state[31], state[32], hookPreview, phase < .5 ? 1 : 0)
+    gl.uniform3f(au.uBall, bx, by, bz)
+    solid(alley)
+    drawPins(P.pin, bcam.view, bcam.eye)
+    use(P.head, bcam.view, bcam.eye); solid(head)
+    const e = use(P.eye, bcam.view, bcam.eye); for (const s of [-1, 1]) { gl.uniform3f(e.uBall, EYE[0] * s, EYE[1], EYE[2]); solid(ball) }
+    hair(P.hair, bcam.view, bcam.eye, 1)
+    if (foamy) { use(P.foam, bcam.view, bcam.eye); solid(foam) }
+    beads(P.blob, bcam.view, bcam.eye)
+  }
+  return { frame, ray, project, paintWood, draw, drawBowl }
 }

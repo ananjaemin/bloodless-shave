@@ -1,0 +1,718 @@
+/// 면도한 DAX 머리로 치는 볼링 물리. 10개 핀, 레인, 거터, 수염 커브, 거품 미끄러짐, 핏자국 트레일.
+namespace shave
+
+pub const PINS: u64 = 10
+pub const TRACKS: u64 = 48
+
+pub const BOWL_AIM: u32 = 0
+pub const BOWL_ROLL: u32 = 1
+pub const BOWL_SETTLE: u32 = 2
+pub const BOWL_FRAME: u32 = 3
+
+pub const EV_PIN: f32 = 10.0
+pub const EV_GUTTER: f32 = 11.0
+pub const EV_STRIKE: f32 = 12.0
+pub const EV_SPARE: f32 = 13.0
+pub const EV_THROW: f32 = 14.0
+
+pub const BALL_R: f32 = 0.84
+pub const PIN_R: f32 = 0.42
+pub const PIN_H: f32 = 2.65
+pub const LANE_HALF: f32 = 3.85
+pub const GUTTER_X: f32 = 4.55
+pub const HEAD_PIN_Z: f32 = -24.5
+pub const PIT_Z: f32 = -32.2
+pub const BACK_Z: f32 = -33.6
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Quat { x: f32, y: f32, z: f32, w: f32 }
+
+@inline
+pub fn quat_id() -> Quat { Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+pub fn Quat.norm(q: Quat) -> Quat {
+    let l = std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    if l > 0.00001 {
+        let s = 1.0f32 / l
+        Quat { x: q.x * s, y: q.y * s, z: q.z * s, w: q.w * s }
+    } else {
+        quat_id()
+    }
+}
+
+pub fn Quat.mul(a: Quat, b: Quat) -> Quat {
+    Quat {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    }
+}
+
+pub fn Quat.rot(q: Quat, v: V3) -> V3 {
+    let qv = v3(q.x, q.y, q.z)
+    let t = qv.cross(v).mul(2.0)
+    v.mad(t, q.w).add(qv.cross(t))
+}
+
+pub fn Quat.unrot(q: Quat, v: V3) -> V3 {
+    let c = Quat { x: -q.x, y: -q.y, z: -q.z, w: q.w }
+    c.rot(v)
+}
+
+pub fn Quat.step(q: Quat, w: V3, dt: f32) -> Quat {
+    let dq = Quat { x: w.x, y: w.y, z: w.z, w: 0.0 }.mul(q)
+    let h = 0.5f32 * dt
+    Quat { x: q.x + dq.x * h, y: q.y + dq.y * h, z: q.z + dq.z * h, w: q.w + dq.w * h }.norm()
+}
+
+pub fn quat_axis(axis: V3, ang: f32) -> Quat {
+    let a = axis.unit_or(v3(0.0, 1.0, 0.0))
+    let h = ang * 0.5
+    let s = std.f32.sin(h)
+    Quat { x: a.x * s, y: a.y * s, z: a.z * s, w: std.f32.cos(h) }.norm()
+}
+
+@derive(Copy, Default)
+@repr(C)
+pub struct Pin {
+    p: V3, v: V3,
+    q: Quat, w: V3,
+    standing: u32, down: u32, hit: u32,
+}
+
+/// 레인에 남는 핏자국(kind 0) 또는 거품 자국(kind 1).
+@derive(Copy, Default)
+@repr(C)
+pub struct Track { x: f32, z: f32, r: f32, kind: f32 }
+
+@repr(C)
+pub struct Bowl {
+    active: u32, phase: u32,
+    throw_no: u32, frame_no: u32,
+    first_pins: u32, frame_pins: u32, total_pins: u32, strikes: u32,
+    gutter: u32, result_code: u32,
+    wire: f32, roll_t: f32, settle_t: f32, impact_t: f32,
+    // 공(DAX 머리)
+    bp: V3, bv: V3, bq: Quat, bw: V3,
+    spin: f32,
+    aim_x: f32, aim_ang: f32, aim_spin: f32,
+    // 면도 상태에서 뽑은 물리 특성
+    beard_rem: f32, beard_asym: f32, foam_amt: f32, blood_amt: f32,
+    brows_gone: u32,
+    // 트레일
+    track_at: u32, track_dist: f32,
+    pins: [Pin; 10],
+    tracks: [Track; 48],
+}
+
+pub fn Bowl.blank() -> Bowl {
+    let o = V3.default()
+    Bowl {
+        active: 0, phase: 0, throw_no: 0, frame_no: 0,
+        first_pins: 0, frame_pins: 0, total_pins: 0, strikes: 0,
+        gutter: 0, result_code: 0,
+        wire: 0.0, roll_t: 0.0, settle_t: 0.0, impact_t: 0.0,
+        bp: o, bv: o, bq: quat_id(), bw: o, spin: 0.0,
+        aim_x: 0.0, aim_ang: 0.0, aim_spin: 0.0,
+        beard_rem: 0.0, beard_asym: 0.0, foam_amt: 0.0, blood_amt: 0.0,
+        brows_gone: 0, track_at: 0, track_dist: 0.0,
+        pins: [Pin.default(); 10],
+        tracks: [Track.default(); 48],
+    }
+}
+
+priv fn head_center() -> V3 { v3(0.0, 0.04, -0.04) }
+
+/// 볼링 모드에서 머리 로컬 좌표를 볼링장 월드 좌표로 바꾼다.
+pub fn Shop.bowl_world(w: Shop, p: V3) -> V3 {
+    w.bowl.bp.add(w.bowl.bq.rot(p.sub(head_center())))
+}
+
+pub fn Shop.bowl_rot(w: Shop, d: V3) -> V3 { w.bowl.bq.rot(d) }
+
+priv fn pin_spot(i: u64) -> V3 {
+    let dx: f32 = 2.12
+    let dz: f32 = 1.84
+    match i {
+        0 => v3(0.0, 0.0, HEAD_PIN_Z)
+        1 => v3(-dx * 0.5, 0.0, HEAD_PIN_Z - dz)
+        2 => v3(dx * 0.5, 0.0, HEAD_PIN_Z - dz)
+        3 => v3(-dx, 0.0, HEAD_PIN_Z - dz * 2.0)
+        4 => v3(0.0, 0.0, HEAD_PIN_Z - dz * 2.0)
+        5 => v3(dx, 0.0, HEAD_PIN_Z - dz * 2.0)
+        6 => v3(-dx * 1.5, 0.0, HEAD_PIN_Z - dz * 3.0)
+        7 => v3(-dx * 0.5, 0.0, HEAD_PIN_Z - dz * 3.0)
+        8 => v3(dx * 0.5, 0.0, HEAD_PIN_Z - dz * 3.0)
+        _ => v3(dx * 1.5, 0.0, HEAD_PIN_Z - dz * 3.0)
+    }
+}
+
+priv fn Shop.bowl_rack(mut w: Shop, clear_down: bool) {
+    for i in 0..PINS {
+        if clear_down && w.bowl.pins[i].down == 1 {
+            w.bowl.pins[i].standing = 0
+            continue
+        }
+        w.bowl.pins[i] = Pin {
+            p: pin_spot(i),
+            v: v3(0.0, 0.0, 0.0),
+            q: quat_id(),
+            w: v3(0.0, 0.0, 0.0),
+            standing: 1,
+            down: 0,
+            hit: 0,
+        }
+    }
+}
+
+priv fn Shop.bowl_place_ball(mut w: Shop) {
+    w.bowl.bp = v3(w.bowl.aim_x, BALL_R, 0.0)
+    w.bowl.bv = v3(0.0, 0.0, 0.0)
+    // 고개를 살짝 쳐들어 카메라를 정면으로 무표정하게 바라보는 자세
+    let yaw = quat_axis(v3(0.0, 1.0, 0.0), -w.bowl.aim_ang * 0.65)
+    let pitch = quat_axis(v3(1.0, 0.0, 0.0), -0.18)
+    w.bowl.bq = yaw.mul(pitch)
+    w.bowl.bw = v3(0.0, 0.0, 0.0)
+    w.bowl.spin = 0.0
+    w.bowl.gutter = 0
+    w.bowl.roll_t = 0.0
+    w.bowl.settle_t = 0.0
+    w.bowl.impact_t = 0.0
+    w.bowl.track_dist = 0.0
+}
+
+priv fn Shop.bowl_sync_traits(mut w: Shop) {
+    w.count()
+    let l = w.left[LEFT.to_u64()] / std.f32.max(w.total[LEFT.to_u64()], 1.0)
+    let r = w.left[RIGHT.to_u64()] / std.f32.max(w.total[RIGHT.to_u64()], 1.0)
+    let bl = w.left[BROW_L.to_u64()] / std.f32.max(w.total[BROW_L.to_u64()], 1.0)
+    let br = w.left[BROW_R.to_u64()] / std.f32.max(w.total[BROW_R.to_u64()], 1.0)
+    w.bowl.beard_rem = w.remaining()
+    w.bowl.beard_asym = std.f32.clamp(r - l, -1.0, 1.0)
+    w.bowl.foam_amt = clamp01(w.leftover() * 5.0)
+    let open: f32 = 0.0
+    for k in w.nicks { if k.live == 1 && k.paper <= 0.0 { open += 1.0 } }
+    w.bowl.blood_amt = clamp01(w.nicked.to_f32() * 0.24 + open * 0.22 + w.lost * 0.85)
+    let gone: u32 = (if bl < 0.5 { 1u32 } else { 0u32 }) + (if br < 0.5 { 1u32 } else { 0u32 })
+    w.bowl.brows_gone = gone
+}
+
+/// 이발소에서 볼링장으로 들어간다. 현재 면도 상태를 그대로 가져간다.
+pub fn Shop.bowl_enter(mut w: Shop) {
+    w.bowl_sync_traits()
+    w.bowl.active = 1
+    w.bowl.phase = BOWL_AIM
+    w.bowl.throw_no = 1
+    w.bowl.frame_no = 1
+    w.bowl.first_pins = 0
+    w.bowl.frame_pins = 0
+    w.bowl.total_pins = 0
+    w.bowl.strikes = 0
+    w.bowl.result_code = 0
+    // 소개 영상 오마주: 빨간 와이어프레임에서 실사 3D 레인으로 전환
+    w.bowl.wire = 1.0
+    w.bowl.aim_x = 0.0
+    w.bowl.aim_ang = 0.0
+    w.bowl.aim_spin = 0.0
+    w.bowl.track_at = 0
+    for i in 0..TRACKS { w.bowl.tracks[i] = Track.default() }
+    w.bowl_rack(false)
+    w.bowl_place_ball()
+    w.shock = 0.0
+    w.glare = 0.0
+    w.wince = 0.0
+}
+
+pub fn Shop.bowl_exit(mut w: Shop) {
+    w.bowl.active = 0
+    w.bowl.wire = 0.0
+    w.pose(0.0, 0.0)
+}
+
+pub fn Shop.bowl_aim(mut w: Shop, x: f32, ang: f32, spin: f32) {
+    if w.bowl.active == 0 || w.bowl.phase != BOWL_AIM { return }
+    w.bowl.aim_x = std.f32.clamp(x, -(LANE_HALF - BALL_R - 0.15), LANE_HALF - BALL_R - 0.15)
+    w.bowl.aim_ang = std.f32.clamp(ang, -0.34, 0.34)
+    w.bowl.aim_spin = std.f32.clamp(spin, -1.0, 1.0)
+    w.bowl_place_ball()
+}
+
+/// 공을 굴린다. `speed`는 0..1 세기, `ang`은 좌우 각도(라디안), `spin`은 -1..1 스핀.
+pub fn Shop.bowl_throw(mut w: Shop, speed: f32, ang: f32, spin: f32) {
+    if w.bowl.active == 0 || w.bowl.phase != BOWL_AIM { return }
+    w.bowl_sync_traits()
+    let s = std.f32.clamp(speed, 0.25, 1.0)
+    let a = std.f32.clamp(ang, -0.36, 0.36)
+    let sp = std.f32.clamp(spin, -1.0, 1.0)
+    w.bowl.aim_ang = a
+    w.bowl.aim_spin = sp
+    // 대머리는 빠르고, 수염이 많으면 묵직하게, 거품이 있으면 미끄럽게 나간다.
+    let trait_spd = 1.12f32 - w.bowl.beard_rem * 0.20 + w.bowl.foam_amt * 0.10
+    let v = mix(15.5, 25.5, s) * trait_spd
+    w.bowl.bv = v3(std.f32.sin(a) * v, 0.0, -std.f32.cos(a) * v)
+    w.bowl.spin = sp
+    // 공이 앞으로 굴러가는 각속도 + 스핀
+    w.bowl.bw = v3(w.bowl.bv.z / BALL_R, sp * 6.5, -w.bowl.bv.x / BALL_R)
+    w.bowl.phase = BOWL_ROLL
+    w.bowl.roll_t = 0.0
+    w.bowl.settle_t = 0.0
+    w.bowl.impact_t = 0.0
+    w.bowl.gutter = 0
+    w.bowl.result_code = 0
+    w.emit(EV_THROW, s, 0.0, v3(0.0, 0.0, 0.0))
+}
+
+/// 다음 투구 또는 다음 프레임 준비.
+pub fn Shop.bowl_next(mut w: Shop) {
+    if w.bowl.active == 0 { return }
+    if w.bowl.phase == BOWL_SETTLE && w.bowl.throw_no == 1 && w.bowl.first_pins < 10 {
+        w.bowl.throw_no = 2
+        w.bowl_rack(true)
+    } else {
+        w.bowl.frame_no += 1
+        w.bowl.throw_no = 1
+        w.bowl.first_pins = 0
+        w.bowl.frame_pins = 0
+        w.bowl_rack(false)
+        // 트레일은 새 프레임마다 조금 옅어지게 비우되 핏자국은 남기는 게 재밌으니 절반만 비운다
+        if w.bowl.frame_no % 2 == 1 {
+            w.bowl.track_at = 0
+            for i in 0..TRACKS { w.bowl.tracks[i] = Track.default() }
+        }
+    }
+    w.bowl.phase = BOWL_AIM
+    w.bowl.aim_ang = 0.0
+    w.bowl.aim_spin = 0.0
+    w.bowl_place_ball()
+}
+
+priv fn Shop.add_track(mut w: Shop, x: f32, z: f32, r: f32, kind: f32) {
+    let i = w.bowl.track_at.to_u64() % TRACKS
+    w.bowl.tracks[i] = Track { x, z, r, kind }
+    w.bowl.track_at += 1
+}
+
+priv fn Shop.count_down(w: Shop) -> u32 {
+    let n: u32 = 0
+    for i in 0..PINS {
+        if w.bowl.pins[i].standing == 0 || w.bowl.pins[i].down == 1 { n += 1 }
+    }
+    n
+}
+
+priv fn pin_knocked(p: Pin) -> bool {
+    if p.standing == 0 { return true }
+    let up = p.q.rot(v3(0.0, 1.0, 0.0))
+    up.y < 0.84 || p.p.y < -0.25 || p.p.z < PIT_Z - 0.5 || std.f32.abs(p.p.x) > LANE_HALF + 0.1
+}
+
+priv fn Shop.bowl_mood(mut w: Shop, dt: f32) {
+    w.wince = std.f32.max(w.wince - dt * 1.4, 0.0)
+    w.blink = std.f32.max(w.blink - dt * 6.5, 0.0)
+    w.blink_in -= dt
+    if w.blink_in <= 0.0 {
+        w.blink = 1.0
+        w.blink_in = w.between(2.0, 5.0)
+    }
+    let t = [0.0f32; 12]
+    if w.bowl.phase == BOWL_AIM {
+        // 조준 중: 살짝 긴장하며 플레이어를 봄, 옆으로 치우치면 곁눈질
+        t[BROW_LEFT] = 0.25
+        t[BROW_RIGHT] = -0.15
+        t[SAD] = 0.20
+        t[SMILE] = -0.12
+        let aim_look = v3(std.f32.clamp(w.bowl.aim_ang * 1.4, -0.55, 0.55), -0.05, 1.0)
+        w.look = w.look.lerp(aim_look, std.f32.min(dt * 8.0, 1.0))
+    } else if w.bowl.phase == BOWL_ROLL {
+        // 구르는 중: 소개 영상처럼 초연한 무표정 + 거터에 빠지면 찡그림
+        if w.bowl.gutter == 1 {
+            t[KNIT] = 0.9
+            t[SMILE] = -0.75
+            t[SQUINT] = 0.5
+        } else {
+            // 무표정(살짝 눈 크게)
+            t[LID_LEFT] = 0.18
+            t[LID_RIGHT] = 0.18
+            t[BROW_LEFT] = 0.08
+            t[BROW_RIGHT] = 0.08
+        }
+        // 시선은 1번 핀 방향을 본다(로컬 좌표로 변환)
+        let to_pin = v3(0.0, 1.2, HEAD_PIN_Z).sub(w.bowl.bp)
+        let loc = w.bowl.bq.unrot(to_pin).unit_or(v3(0.0, 0.0, 1.0))
+        let aim_look = v3(std.f32.clamp(loc.x, -0.60, 0.60), std.f32.clamp(loc.y, -0.40, 0.40), 1.0)
+        w.look = w.look.lerp(aim_look, std.f32.min(dt * 12.0, 1.0))
+    } else {
+        // 결과 표정
+        if w.bowl.result_code == 1 || w.bowl.result_code == 2 {
+            // 스트라이크 / 스페어: 의기양양한 미소
+            t[SMILE] = 0.95
+            t[BROW_LEFT] = 0.55
+            t[BROW_RIGHT] = 0.55
+            t[LID_LEFT] = 0.35
+            t[LID_RIGHT] = 0.35
+        } else if w.bowl.result_code == 3 {
+            // 거터: 무덤덤한 분노
+            t[KNIT] = 1.0
+            t[BROW_LEFT] = -0.65
+            t[BROW_RIGHT] = -0.65
+            t[SMILE] = -0.80
+            t[SQUINT] = 0.60
+        } else {
+            t[BROW_RIGHT] = 0.45
+            t[SMILE] = 0.15
+        }
+        w.look = w.look.lerp(v3(0.0, 0.0, 1.0), std.f32.min(dt * 6.0, 1.0))
+    }
+    let k = std.f32.min(dt * 10.0, 1.0)
+    for m in 0..MUSCLES { w.mood[m] += (t[m] - w.mood[m]) * k }
+}
+
+pub fn Shop.bowl_tick(mut w: Shop, dt: f32) {
+    w.time += dt
+    // 와이어프레임 전환 감쇠
+    if w.bowl.wire > 0.0 {
+        w.bowl.wire = std.f32.max(w.bowl.wire - dt * 0.92, 0.0)
+    }
+    w.bowl_mood(dt)
+    if w.bowl.phase == BOWL_AIM {
+        // 숨 쉬듯 살짝 둥실
+        w.bowl.bp.y = BALL_R + std.f32.sin(w.time * 2.6) * 0.025
+        return
+    }
+    if w.bowl.phase != BOWL_ROLL { return }
+
+    w.bowl.roll_t += dt
+    let on_lane = w.bowl.gutter == 0 && w.bowl.bp.z > PIT_Z
+    if on_lane {
+        // 면도 상태에 따른 레인 물리
+        let foam = w.bowl.foam_amt
+        let beard = w.bowl.beard_rem
+        let drag = mix(0.055, 0.22, beard) * (1.0f32 - foam * 0.72)
+        // 수염 비대칭 커브 + 플레이어 스핀 커브 (거품 있으면 미끄러져 커브가 줄어듦)
+        let grip = 1.0f32 - foam * 0.72
+        let progress = smooth(-2.0, -21.0, w.bowl.bp.z)
+        let hook_beard = w.bowl.beard_asym * 3.8 * grip * (0.45 + progress * 0.9)
+        let hook_spin = w.bowl.spin * 2.6 * grip * (1.12 - beard * 0.30) * (0.35 + progress * 0.95)
+        w.bowl.bv.x += (hook_beard + hook_spin) * dt
+        // 속도 감쇠
+        let spd = std.f32.sqrt(w.bowl.bv.x * w.bowl.bv.x + w.bowl.bv.z * w.bowl.bv.z)
+        if spd > 0.05 {
+            let decel = std.f32.max(0.0f32, 1.0f32 - drag * dt)
+            w.bowl.bv.x *= decel
+            w.bowl.bv.z *= decel
+        }
+        // 거터 진입 판정
+        if std.f32.abs(w.bowl.bp.x) > LANE_HALF {
+            w.bowl.gutter = 1
+            let side: f32 = if w.bowl.bp.x < 0.0 { -1.0 } else { 1.0 }
+            w.bowl.bp.x = side * GUTTER_X
+            w.bowl.bv.x = 0.0
+            w.bowl.bv.y = -2.2
+            w.bowl.spin = 0.0
+            w.wince = 0.9
+            w.emit(EV_GUTTER, side, 0.0, v3(0.0, 0.0, 0.0))
+        }
+    }
+
+    // 공 위치 업데이트
+    let prev = w.bowl.bp
+    w.bowl.bp = w.bowl.bp.mad(w.bowl.bv, dt)
+    if w.bowl.bp.z < PIT_Z {
+        // 뒤쪽 피트로 뚝 떨어짐
+        w.bowl.bv.y -= 24.0 * dt
+        if w.bowl.bp.z < BACK_Z {
+            w.bowl.bp.z = BACK_Z
+            w.bowl.bv.z = std.f32.abs(w.bowl.bv.z) * 0.12
+            w.bowl.bv.x *= 0.4
+        }
+        if w.bowl.bp.y < -2.2 {
+            w.bowl.bp.y = -2.2
+            w.bowl.bv = w.bowl.bv.mul(0.85)
+        }
+    } else if w.bowl.gutter == 1 {
+        let side: f32 = if w.bowl.bp.x < 0.0 { -1.0 } else { 1.0 }
+        w.bowl.bp.x = side * GUTTER_X
+        let floor_y = BALL_R - 0.38
+        if w.bowl.bp.y > floor_y {
+            w.bowl.bv.y -= 24.0 * dt
+        } else {
+            w.bowl.bp.y = floor_y
+            w.bowl.bv.y = 0.0
+        }
+        w.bowl.bv.z *= 1.0f32 - 0.14 * dt
+    } else {
+        w.bowl.bp.y = BALL_R
+        w.bowl.bv.y = 0.0
+        // 핏자국 / 거품 트레일 남기기
+        let step_d = w.bowl.bp.sub(prev).len()
+        w.bowl.track_dist += step_d
+        if w.bowl.track_dist >= 0.62 && w.bowl.bp.z < -1.0 && w.bowl.bp.z > PIT_Z + 0.5 {
+            w.bowl.track_dist = 0.0
+            let has_blood = w.bowl.blood_amt > 0.05
+            let has_foam = w.bowl.foam_amt > 0.08
+            if has_blood && (!has_foam || w.bowl.track_at % 2 == 0) {
+                let rad = mix(0.28, 0.62, w.bowl.blood_amt) * w.between(0.82, 1.18)
+                w.add_track(w.bowl.bp.x + w.between(-0.14, 0.14), w.bowl.bp.z, rad, 0.0)
+            } else if has_foam {
+                let rad = mix(0.32, 0.70, w.bowl.foam_amt) * w.between(0.85, 1.2)
+                w.add_track(w.bowl.bp.x + w.between(-0.14, 0.14), w.bowl.bp.z, rad, 1.0)
+            }
+        }
+    }
+
+    // 공 회전 업데이트 (거품 많으면 덜 굴러가고 미끄러짐)
+    let roll_grip = if w.bowl.gutter == 1 { 0.7f32 } else { 1.0f32 - w.bowl.foam_amt * 0.55 }
+    let target_w = v3(w.bowl.bv.z / BALL_R * roll_grip, w.bowl.spin * 6.5, -w.bowl.bv.x / BALL_R * roll_grip)
+    w.bowl.bw = w.bowl.bw.lerp(target_w, std.f32.min(dt * 12.0, 1.0))
+    w.bowl.bq = w.bowl.bq.step(w.bowl.bw, dt)
+
+    // 공 <-> 핀 충돌
+    let pin_hits: u32 = 0
+    let hit_strength: f32 = 0.0
+    for i in 0..PINS {
+        if w.bowl.pins[i].standing == 0 { continue }
+        let p = w.bowl.pins[i]
+        let up = p.q.rot(v3(0.0, 1.0, 0.0))
+        // 핀의 배 중심 (바닥에서 0.85 위)
+        let center = p.p.mad(up, 0.85)
+        let diff = center.sub(w.bowl.bp)
+        let dist = diff.len()
+        let min_d = BALL_R + PIN_R
+        if dist < min_d && dist > 0.0001 {
+            let n = diff.mul(1.0f32 / dist)
+            let rel = w.bowl.bv.sub(p.v)
+            let vn = rel.dot(n)
+            if vn > 0.0 {
+                // 볼링공(머리)은 핀보다 훨씬 무겁다 (질량비 약 4.5:1)
+                let imp = vn * 1.38
+                w.bowl.pins[i].v = p.v.mad(n, imp).add(v3(0.0, 1.8 + vn * 0.16, 0.0))
+                // 회전 토크 부여 (맞은 쪽 반대 방향으로 확 꺾이며 날아감)
+                let spin_ax = v3(0.0, 1.0, 0.0).cross(n).unit_or(v3(1.0, 0.0, 0.0))
+                w.bowl.pins[i].w = p.w.mad(spin_ax, imp * 1.15).add(v3(w.between(-2.5, 2.5), w.between(-4.0, 4.0), w.between(-2.5, 2.5)))
+                // 공은 아주 살짝만 튕기고 밀고 나간다
+                w.bowl.bv = w.bowl.bv.mad(n, -imp * 0.14)
+                w.bowl.bv.y = 0.0
+                if w.bowl.pins[i].hit == 0 {
+                    w.bowl.pins[i].hit = 1
+                    pin_hits += 1
+                    hit_strength = std.f32.max(hit_strength, clamp01(vn / 18.0))
+                }
+                if w.bowl.impact_t == 0.0 { w.bowl.impact_t = w.bowl.roll_t }
+                w.wince = std.f32.max(w.wince, 0.55)
+            }
+            // 겹침 해소
+            let push = min_d - dist
+            w.bowl.pins[i].p = w.bowl.pins[i].p.mad(n, push * 0.85)
+        }
+    }
+
+    // 핀 <-> 핀 연쇄 충돌
+    for i in 0..PINS {
+        if w.bowl.pins[i].standing == 0 { continue }
+        for j in (i + 1)..PINS {
+            if w.bowl.pins[j].standing == 0 { continue }
+            let a = w.bowl.pins[i]
+            let b = w.bowl.pins[j]
+            let ca = a.p.mad(a.q.rot(v3(0.0, 1.0, 0.0)), 0.85)
+            let cb = b.p.mad(b.q.rot(v3(0.0, 1.0, 0.0)), 0.85)
+            let diff = cb.sub(ca)
+            let dist = diff.len()
+            let min_d = PIN_R * 2.15
+            if dist < min_d && dist > 0.0001 {
+                let n = diff.mul(1.0f32 / dist)
+                let rel = a.v.sub(b.v)
+                let vn = rel.dot(n)
+                if vn > 0.0 {
+                    let imp = vn * 0.92
+                    w.bowl.pins[i].v = a.v.mad(n, -imp)
+                    w.bowl.pins[j].v = b.v.mad(n, imp).add(v3(0.0, 0.6 + vn * 0.10, 0.0))
+                    let ax = v3(0.0, 1.0, 0.0).cross(n).unit_or(v3(1.0, 0.0, 0.0))
+                    w.bowl.pins[i].w = a.w.mad(ax, -imp * 0.85)
+                    w.bowl.pins[j].w = b.w.mad(ax, imp * 1.10)
+                    if w.bowl.pins[j].hit == 0 && imp > 1.2 {
+                        w.bowl.pins[j].hit = 1
+                        pin_hits += 1
+                        hit_strength = std.f32.max(hit_strength, clamp01(imp / 14.0))
+                    }
+                    if w.bowl.pins[i].hit == 0 && imp > 1.2 {
+                        w.bowl.pins[i].hit = 1
+                        pin_hits += 1
+                        hit_strength = std.f32.max(hit_strength, clamp01(imp / 14.0))
+                    }
+                }
+                let push = (min_d - dist) * 0.5
+                w.bowl.pins[i].p = w.bowl.pins[i].p.mad(n, -push)
+                w.bowl.pins[j].p = w.bowl.pins[j].p.mad(n, push)
+            }
+        }
+    }
+
+    if pin_hits > 0 {
+        w.emit(EV_PIN, std.f32.max(hit_strength, 0.35), pin_hits.to_f32(), v3(0.0, 0.0, 0.0))
+    }
+
+    // 핀 이동·중력·바닥·벽 반사
+    let moving: u32 = 0
+    for i in 0..PINS {
+        if w.bowl.pins[i].standing == 0 { continue }
+        let p = w.bowl.pins[i]
+        let spd = p.v.len() + p.w.len() * 0.3
+        if p.hit == 1 || spd > 0.05 {
+            p.v.y -= 24.0 * dt
+            p.p = p.p.mad(p.v, dt)
+            p.q = p.q.step(p.w, dt)
+            let up = p.q.rot(v3(0.0, 1.0, 0.0))
+            // 바닥 높이: 서 있을 때는 0, 누우면 반지름만큼
+            let floor_y = if p.p.z < PIT_Z { -2.2f32 } else if std.f32.abs(p.p.x) > LANE_HALF { -0.35f32 } else { 0.0f32 }
+            let lowest = std.f32.min(p.p.y, p.p.y + up.y * PIN_H)
+            let support = floor_y + (1.0f32 - std.f32.abs(up.y)) * PIN_R * 0.72
+            if lowest < support {
+                p.p.y += support - lowest
+                if p.v.y < -0.5 { p.v.y = -p.v.y * 0.28 } else { p.v.y = 0.0 }
+                p.v.x *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
+                p.v.z *= 1.0f32 - std.f32.min(dt * 2.8, 0.5)
+                p.w = p.w.mul(1.0f32 - std.f32.min(dt * 2.4, 0.5))
+            }
+            // 옆벽 / 뒤벽 반사
+            if std.f32.abs(p.p.x) > GUTTER_X + 0.45 {
+                p.p.x = (if p.p.x < 0.0 { -1.0f32 } else { 1.0f32 }) * (GUTTER_X + 0.45)
+                p.v.x = -p.v.x * 0.42
+            }
+            if p.p.z < BACK_Z {
+                p.p.z = BACK_Z
+                p.v.z = std.f32.abs(p.v.z) * 0.30
+            }
+            // 조금 기울어진 핀은 중력으로 마저 넘어짐
+            if up.y < 0.94 && up.y > 0.15 {
+                let fall_ax = v3(0.0, 1.0, 0.0).cross(up).unit_or(v3(1.0, 0.0, 0.0))
+                p.w = p.w.mad(fall_ax, 14.0 * dt)
+            }
+            if p.v.len() > 0.35 || p.w.len() > 0.55 { moving += 1 }
+            w.bowl.pins[i] = p
+        }
+        if pin_knocked(w.bowl.pins[i]) { w.bowl.pins[i].down = 1 }
+    }
+
+    // 투구 종료 판정
+    let ball_done = w.bowl.bp.z <= PIT_Z + 0.3 || w.bowl.bv.len() < 0.45 || w.bowl.roll_t > 4.2
+    if ball_done { w.bowl.settle_t += dt }
+    let settled = ball_done && ((moving == 0 && w.bowl.settle_t > 0.45) || w.bowl.settle_t > 1.35)
+    if settled {
+        let down = w.count_down()
+        if w.bowl.throw_no == 1 {
+            w.bowl.first_pins = down
+            w.bowl.frame_pins = down
+            if down == 10 {
+                w.bowl.strikes += 1
+                w.bowl.total_pins += 10
+                w.bowl.result_code = 1 // STRIKE
+                w.bowl.wire = 0.85 // 스트라이크 때 잠깐 레드 와이어프레임 플래시!
+                w.bowl.phase = BOWL_FRAME
+                w.emit(EV_STRIKE, 10.0, 0.0, v3(0.0, 0.0, 0.0))
+            } else if w.bowl.gutter == 1 && down == 0 {
+                w.bowl.result_code = 3 // GUTTER
+                w.bowl.phase = BOWL_SETTLE
+            } else {
+                w.bowl.result_code = 4 // NORMAL
+                w.bowl.phase = BOWL_SETTLE
+            }
+        } else {
+            w.bowl.frame_pins = down
+            w.bowl.total_pins += down
+            if down == 10 {
+                w.bowl.result_code = 2 // SPARE
+                w.bowl.wire = 0.55
+                w.emit(EV_SPARE, 10.0, 0.0, v3(0.0, 0.0, 0.0))
+            } else if w.bowl.gutter == 1 && down == w.bowl.first_pins {
+                w.bowl.result_code = 3 // GUTTER
+            } else {
+                w.bowl.result_code = 4 // OPEN
+            }
+            w.bowl.phase = BOWL_FRAME
+        }
+    }
+}
+
+priv fn write_mat(q: Quat, pos: V3, mut out: [f32], off: u64) {
+    let x = q.rot(v3(1.0, 0.0, 0.0))
+    let y = q.rot(v3(0.0, 1.0, 0.0))
+    let z = q.rot(v3(0.0, 0.0, 1.0))
+    out[off + 0] = x.x
+    out[off + 1] = x.y
+    out[off + 2] = x.z
+    out[off + 3] = 0.0
+    out[off + 4] = y.x
+    out[off + 5] = y.y
+    out[off + 6] = y.z
+    out[off + 7] = 0.0
+    out[off + 8] = z.x
+    out[off + 9] = z.y
+    out[off + 10] = z.z
+    out[off + 11] = 0.0
+    out[off + 12] = pos.x
+    out[off + 13] = pos.y
+    out[off + 14] = pos.z
+    out[off + 15] = 1.0
+}
+
+/// 볼링 상태 48개 float: [0..16] 머리 4x4 행렬, [16..48] 상태·점수·물리 특성.
+pub fn Shop.bowl_state(w: Shop, mut out: [f32]) {
+    if out.len() < 48 { return }
+    // 로컬 head_center()가 bp에 오도록 이동 포함 행렬 생성
+    let c_rot = w.bowl.bq.rot(head_center())
+    let origin = w.bowl.bp.sub(c_rot)
+    write_mat(w.bowl.bq, origin, mut out, 0)
+    out[16] = w.bowl.active.to_f32()
+    out[17] = w.bowl.phase.to_f32()
+    out[18] = w.bowl.throw_no.to_f32()
+    out[19] = w.bowl.frame_no.to_f32()
+    out[20] = w.bowl.first_pins.to_f32()
+    out[21] = w.bowl.frame_pins.to_f32()
+    out[22] = w.bowl.total_pins.to_f32()
+    out[23] = w.bowl.strikes.to_f32()
+    out[24] = w.bowl.wire
+    out[25] = w.bowl.result_code.to_f32()
+    out[26] = w.bowl.gutter.to_f32()
+    out[27] = w.bowl.bp.x
+    out[28] = w.bowl.bp.y
+    out[29] = w.bowl.bp.z
+    out[30] = w.bowl.bv.len()
+    out[31] = w.bowl.aim_x
+    out[32] = w.bowl.aim_ang
+    out[33] = w.bowl.aim_spin
+    out[34] = w.bowl.beard_rem
+    out[35] = w.bowl.beard_asym
+    out[36] = w.bowl.foam_amt
+    out[37] = w.bowl.blood_amt
+    out[38] = w.bowl.brows_gone.to_f32()
+    out[39] = w.count_down().to_f32()
+    out[40] = w.bowl.roll_t
+    out[41] = w.bowl.impact_t
+}
+
+/// 핀 10개 × 16 float (4x4 행렬; [3]에 standing, [7]에 down을 심어 보낸다).
+pub fn Shop.bowl_pins(w: Shop, mut out: [f32]) {
+    if out.len() < PINS * 16 { return }
+    for i in 0..PINS {
+        let off = i * 16
+        let p = w.bowl.pins[i]
+        write_mat(p.q, p.p, mut out, off)
+        out[off + 3] = p.standing.to_f32()
+        out[off + 7] = p.down.to_f32()
+    }
+}
+
+/// 트레일 48개 × 4 float (x, z, r, kind).
+pub fn Shop.bowl_tracks(w: Shop, mut out: [f32]) {
+    if out.len() < TRACKS * 4 { return }
+    for i in 0..TRACKS {
+        let tr = w.bowl.tracks[i]
+        let off = i * 4
+        out[off + 0] = tr.x
+        out[off + 1] = tr.z
+        out[off + 2] = tr.r
+        out[off + 3] = tr.kind
+    }
+}

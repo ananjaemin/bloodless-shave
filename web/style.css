@@ -42,8 +42,31 @@ html[lang=en] h1{font-size:calc(var(--u)*11.4);line-height:.88;align-items:flex-
 dl{margin:18px 0 22px;border-top:2px solid var(--ink)}
 dl div{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid #1c241933;padding:8px 0 6px}
 dd{font:400 22px/1 Hyeon,sans-serif;font-variant-numeric:tabular-nums}
-.row{display:flex;gap:8px}.row button{flex:1;padding-inline:8px;white-space:nowrap}
+.row{display:flex;gap:8px}.row button{flex:1;padding-inline:8px;white-space:nowrap}.row.sub{margin-top:8px}
 .main{background:var(--ink);color:var(--paper)}.main:hover{background:var(--red);box-shadow:inset 0 0 0 2px var(--red)}
+/* 볼링 모드 UI */
+body.bowl #view{cursor:grab}body.bowl.aiming #view{cursor:grabbing}
+body.bowl h1,body.bowl #lead,body.bowl #made,body.bowl #left,body.bowl #nicks,body.bowl #hint,body.bowl #poses,body.bowl #kit,body.bowl #tools,body.bowl #tether,body.bowl #card{display:none!important}
+#bowl-ui[hidden]{display:none}
+#b-top{position:fixed;top:var(--pad);left:var(--pad);right:var(--pad);display:flex;justify-content:space-between;align-items:flex-start;gap:12px;pointer-events:none}
+#b-score{display:flex;align-items:center;gap:8px;background:#101318cc;color:var(--paper);border:1.5px solid #f4ecd833;border-radius:8px;padding:8px 14px;backdrop-filter:blur(6px);font-family:Hyeon,sans-serif}
+#b-frame{color:#e03c31;font-size:20px;margin-right:2px}
+#b-score .box{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:1.5px solid #f4ecd844;border-radius:4px;font-size:20px;background:#0a0c10}
+#b-score .box.hit{border-color:#e03c31;color:#ff5449}
+#b-total{margin-left:6px;display:flex;align-items:baseline;gap:4px}#b-total b{font-weight:400;font-size:30px;line-height:1;font-variant-numeric:tabular-nums}#b-total small{font-size:14px;opacity:.75}
+#b-traits{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px;max-width:48%}
+#b-traits span{font:600 13px/1.2 Plex,sans-serif;background:#101318cc;color:var(--paper);border:1px solid #f4ecd833;border-radius:99px;padding:6px 11px;backdrop-filter:blur(6px)}
+#b-traits span.red{border-color:#e03c3188;color:#ff847a}
+#b-banner{position:fixed;left:50%;top:26%;transform:translate(-50%,-50%);text-align:center;pointer-events:none;background:#101318d8;color:var(--paper);border:2px solid #e03c31;border-radius:10px;padding:18px 30px;backdrop-filter:blur(8px);box-shadow:0 16px 48px #00000080;max-width:calc(100% - 32px)}
+#b-banner[hidden]{display:none}
+#b-call{font:400 54px/1 Hyeon,sans-serif;letter-spacing:.02em;color:#ff4c40}
+#b-note{margin-top:8px;font:600 16px/1.35 Plex,sans-serif;color:var(--paper);word-break:keep-all;text-wrap:balance}
+#b-hint{position:fixed;left:16px;right:16px;margin:auto;width:fit-content;bottom:calc(var(--pad) + 66px);font:600 15px/1.35 Plex,sans-serif;background:#101318cc;color:var(--paper);border:1px solid #f4ecd833;padding:8px 14px;border-radius:6px;text-align:center;pointer-events:none;transition:opacity .25s}
+#b-hint.off{opacity:0}
+#b-bar{position:fixed;left:50%;transform:translateX(-50%);bottom:var(--pad);display:flex;gap:8px;max-width:calc(100% - var(--pad)*2)}
+#b-bar button{background:#15181ecc;color:var(--paper);box-shadow:inset 0 0 0 1.5px #f4ecd844;backdrop-filter:blur(6px)}
+#b-bar button:hover{background:var(--paper);color:var(--ink)}
+#b-bar button.main{background:var(--red);color:#fff;box-shadow:inset 0 0 0 1.5px var(--red)}#b-bar button.main:hover{background:#d42b24}#b-bar button:disabled{opacity:.42;cursor:default}
 #fatal{position:fixed;inset:auto 20px 20px;background:var(--red);color:#fff;padding:14px 16px;border-radius:5px}
 @media (max-width:760px),(max-height:520px){button{font-size:16px;padding:12px 12px 10px}#left b,#nicks b{font-size:46px}#left small,#nicks small{font-size:16px}:root{--pad:14px}}
 @media (max-height:520px){#lead,#hint{bottom:calc(var(--pad) + 50px);padding:5px 12px 6px;font-size:15px}}
@@ -59,6 +82,9 @@ dd{font:400 22px/1 Hyeon,sans-serif;font-variant-numeric:tabular-nums}
  #lead,#hint{bottom:calc(var(--pad) + 98px);font-size:15px}
  #lead{white-space:normal;max-width:calc(100% - var(--pad)*2);text-align:center}
  #made{font-size:16px;top:8px}
+ #b-top{flex-direction:column;align-items:stretch;gap:8px}#b-traits{max-width:100%;justify-content:flex-start}
+ #b-call{font-size:40px}#b-bar{width:calc(100% - var(--pad)*2)}#b-bar button{flex:1;padding:11px 6px 9px;font-size:15px}
+ #b-hint{bottom:calc(var(--pad) + 56px);font-size:14px}
  html[lang=en] h1{font-size:min(calc(var(--u)*14.2),64px);padding-top:min(calc(var(--u)*10),42px);gap:0}html[lang=en] h1 br{display:none}html[lang=en] h1 span:last-child{white-space:pre}
 }
 @media (prefers-reduced-motion:reduce){*{transition-duration:.01s!important}}

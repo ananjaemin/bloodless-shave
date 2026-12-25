@@ -114,6 +114,7 @@ pub struct Shop {
     skin: [u8; 1810432],
     /// 거품 두께. 피부 지도와 같은 칸을 쓴다.
     foam: [u8; 452608],
+    bowl: Bowl,
 }
 
 pub fn Shop.blank() -> Shop {
@@ -136,6 +137,7 @@ pub fn Shop.blank() -> Shop {
         hairs: [Hair.default(); 15000], pieces: [Piece.default(); 5000],
         lon_sin: [0.0f32; 832], lon_cos: [0.0f32; 832], lat_sin: [0.0f32; 544], lat_cos: [0.0f32; 544],
         far: [0.0f32; 113152], skin: [0u8; 1810432], foam: [0u8; 452608],
+        bowl: Bowl.blank(),
     }
 }
 

@@ -10,6 +10,7 @@ pub const RAZOR: u32 = 1
 pub const BALL: u32 = 2
 pub const BRUSH_MESH: u32 = 5
 pub const TOWEL_MESH: u32 = 6
+pub const PIN_MESH: u32 = 7
 
 /// 면도기. 원점이 날이 닿는 곳이고 x는 날 방향, y는 피부에서 멀어지는 쪽, z는 손잡이가 눕는 쪽이다.
 priv const TILT_Y: f32 = 0.70
@@ -76,12 +77,29 @@ pub fn towel_sdf(p: V3) -> f32 {
     smin(low, top, 0.012) * 0.86
 }
 
+/// 볼링 핀. 원점이 바닥 가운데이고 y가 0..2.65까지 올라간다.
+pub fn pin_sdf(p: V3) -> f32 {
+    let r = std.f32.sqrt(p.x * p.x + p.z * p.z)
+    let t = clamp01(p.y / 2.65)
+    // 바닥 -> 배 -> 잘록한 목 -> 둥근 머리
+    let belly = mix(0.20, 0.425, std.f32.sin(clamp01(t / 0.62) * std.f32.PI))
+    let neck = mix(belly, 0.160, smooth(0.42, 0.70, t))
+    let head = mix(neck, 0.222, smooth(0.70, 0.87, t))
+    let tip = head * std.f32.sqrt(std.f32.max(1.0f32 - smooth(0.87, 1.0, t) * smooth(0.87, 1.0, t), 0.0001))
+    let side = (r - tip) * 0.82
+    let bot = -p.y
+    let top = p.y - 2.65
+    let cap = std.f32.max(bot, top)
+    smax(side, cap, 0.025)
+}
+
 priv fn field(shape: u32, p: V3) -> f32 {
     match shape {
         0 => head_sdf(p)
         1 => razor_sdf(p)
         5 => brush_sdf(p)
         6 => towel_sdf(p)
+        7 => pin_sdf(p)
         _ => p.len() - 1.0
     }
 }
@@ -133,6 +151,10 @@ priv fn paint(shape: u32, p: V3, n: V3) -> Vert {
         let r = std.f32.sqrt(q.x * q.x + q.z * q.z)
         v.a = if q.y > 0.165 && q.y < 0.835 && r < 0.07 { 1.0 } else { 0.0 }
         v.b = if std.f32.abs(q.z) > 0.0755 && q.y < 0.08 { 1.0 } else { 0.0 }
+    }
+    if shape == PIN_MESH {
+        v.a = clamp01(p.y / 2.65)
+        v.b = std.f32.atan2(p.x, p.z)
     }
     v
 }

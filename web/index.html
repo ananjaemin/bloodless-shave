@@ -34,8 +34,28 @@
 <section id="card" hidden>
   <h2></h2><p></p>
   <dl><div><dt>{{cCut}}</dt><dd id="c-cut"></dd></div><div><dt>{{cNick}}</dt><dd id="c-nick"></dd></div><div><dt>{{cLost}}</dt><dd id="c-lost"></dd></div><div><dt>{{cTime}}</dt><dd id="c-time"></dd></div></dl>
-  <div class="row"><button id="again" class="main">{{again}}</button><button id="photo">{{photo}}</button></div>
+  <div class="row"><button id="bowl" class="main">{{bowlBtn}}</button></div>
+  <div class="row sub"><button id="again">{{again}}</button><button id="photo">{{photo}}</button></div>
 </section>
+<div id="bowl-ui" hidden>
+  <div id="b-top">
+    <div id="b-score">
+      <span id="b-frame">F1</span>
+      <span class="box" id="b-t1">·</span>
+      <span class="box" id="b-t2">·</span>
+      <span id="b-total"><b>0</b><small>{{bPins}}</small></span>
+    </div>
+    <div id="b-traits"></div>
+  </div>
+  <div id="b-banner" hidden><h2 id="b-call"></h2><p id="b-note"></p></div>
+  <p id="b-hint">{{bHint}}</p>
+  <div id="b-bar">
+    <button id="b-back">{{bBack}}</button>
+    <button id="b-roll" class="main">{{bRoll}}</button>
+    <button id="b-photo">{{photo}}</button>
+    <button id="b-mute">{{mute}}</button>
+  </div>
+</div>
 <script>/*TEXT*/
 /*WASM*/
 /*SHADERS*/
